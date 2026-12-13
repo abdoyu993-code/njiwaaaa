@@ -6,6 +6,7 @@ from typing import Any
 from sqlalchemy import func, or_, select
 from sqlalchemy.orm import Session
 
+from backend.app.analytics.service import NOT_KEPT
 from backend.app.database.models import (
     Complaint,
     ConversationLog,
@@ -33,6 +34,8 @@ def _unanswered_questions(
     statement = (
         select(ConversationLog)
         .where(ConversationLog.created_at >= since)
+        # Sans consentement, le texte n'est pas conservé.
+        .where(ConversationLog.question != NOT_KEPT)
         .where(
             or_(
                 ConversationLog.status == "no_context_found",

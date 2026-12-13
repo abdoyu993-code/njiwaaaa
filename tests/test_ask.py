@@ -87,7 +87,7 @@ def test_normal_narsa_question_uses_default_top_k_three(
             "confidence": 0.91,
             "needs_clarification": False,
             "generated": True,
-            "model": "gemini-test",
+            "model": "modele-test",
             "finish_reason": "STOP",
             "sources": [{
                 "title": "Permis perdu",

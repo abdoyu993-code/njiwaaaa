@@ -1,11 +1,13 @@
 from __future__ import annotations
 
+import time
 from datetime import datetime, timedelta, timezone
 from typing import Any
 
-from sqlalchemy import func, select
+from sqlalchemy import case, delete, func, select
 from sqlalchemy.orm import Session
 
+from backend.app.core.config import settings
 from backend.app.database.models import (
     COMPLAINT_STATUS_LABELS,
     Complaint,
@@ -17,6 +19,10 @@ from backend.app.schemas.complaints import (
 
 
 LOW_CONFIDENCE_THRESHOLD = 0.60
+
+# Texte enregistré à la place d'un échange quand le citoyen n'a pas
+# consenti à sa conservation : les statistiques restent possibles.
+NOT_KEPT = "[non conservé : pas de consentement]"
 
 
 def _percent_change(
@@ -213,14 +219,97 @@ def build_dashboard(
             session,
             since=current_start,
         ),
+        "sentiment": build_sentiment_stats(
+            session,
+            since=current_start,
+        ),
+        "sentiment_previous": build_sentiment_stats(
+            session,
+            since=previous_start,
+            until=current_start,
+        ),
+        "unhappy": build_unhappy_messages(
+            session,
+            since=current_start,
+        ),
     }
+
+
+def build_sentiment_stats(
+    session: Session,
+    since: datetime | None = None,
+    until: datetime | None = None,
+) -> dict[str, int]:
+    """Ressenti des usagers : mesure macro de la satisfaction."""
+    statement = select(
+        ConversationLog.sentiment,
+        func.count(ConversationLog.id),
+    ).where(ConversationLog.sentiment.is_not(None))
+
+    if since is not None:
+        statement = statement.where(
+            ConversationLog.created_at >= since
+        )
+
+    if until is not None:
+        statement = statement.where(
+            ConversationLog.created_at < until
+        )
+
+    counts = dict(
+        session.execute(
+            statement.group_by(ConversationLog.sentiment)
+        ).all()
+    )
+
+    return {
+        label: int(counts.get(label, 0))
+        for label in ("negatif", "neutre", "positif")
+    }
+
+
+def build_unhappy_messages(
+    session: Session,
+    since: datetime | None = None,
+    limit: int = 4,
+) -> list[dict[str, Any]]:
+    """Derniers messages mécontents, sauf ceux dont le texte n'est pas conservé."""
+    statement = (
+        select(
+            ConversationLog.question,
+            ConversationLog.domain,
+            ConversationLog.created_at,
+        )
+        .where(
+            ConversationLog.sentiment == "negatif",
+            ConversationLog.question != NOT_KEPT,
+        )
+        .order_by(ConversationLog.created_at.desc())
+        # Marge pour écarter les messages renvoyés plusieurs fois à l'identique.
+        .limit(limit * 5)
+    )
+
+    if since is not None:
+        statement = statement.where(
+            ConversationLog.created_at >= since
+        )
+
+    messages: dict[str, dict[str, Any]] = {}
+
+    for question, domain, created_at in session.execute(statement).all():
+        messages.setdefault(
+            question,
+            {"question": question, "domain": domain, "created_at": created_at},
+        )
+
+    return list(messages.values())[:limit]
 
 
 def build_timeseries(
     session: Session,
     days: int = 7,
 ) -> list[dict[str, Any]]:
-    """Nombre d'interactions par jour sur la période."""
+    """Nombre d'interactions par jour sur la période, dont mécontentes."""
     start = datetime.now(timezone.utc) - timedelta(
         days=days
     )
@@ -229,13 +318,16 @@ def build_timeseries(
         select(
             func.date(ConversationLog.created_at),
             func.count(ConversationLog.id),
+            func.sum(
+                case((ConversationLog.sentiment == "negatif", 1), else_=0)
+            ),
         )
         .where(ConversationLog.created_at >= start)
         .group_by(func.date(ConversationLog.created_at))
     ).all()
 
     counts = {
-        str(row[0]): int(row[1] or 0)
+        str(row[0]): (int(row[1] or 0), int(row[2] or 0))
         for row in rows
     }
 
@@ -245,11 +337,13 @@ def build_timeseries(
     for offset in range(days - 1, -1, -1):
         day = today - timedelta(days=offset)
         key = day.isoformat()
+        count, unhappy = counts.get(key, (0, 0))
 
         series.append(
             {
                 "date": key,
-                "count": counts.get(key, 0),
+                "count": count,
+                "unhappy": unhappy,
             }
         )
 
@@ -349,7 +443,7 @@ def build_answer_types(
     """Répartition entre génération, extraction et clarification."""
     definitions = [
         (
-            "Réponses générées (Gemini)",
+            "Réponses générées (Groq)",
             ConversationLog.generated.is_(True),
         ),
         (
@@ -413,6 +507,7 @@ def build_recent_conversations(
                 1,
             ),
             "status": row.status,
+            "sentiment": row.sentiment,
             "created_at": row.created_at,
         }
         for row in rows
@@ -464,17 +559,25 @@ def log_conversation(
     total_time_ms: float,
     session_id: str | None = None,
     language: str = "fr",
+    sentiment: str | None = None,
+    consent: bool = True,
 ) -> int:
     """
     Journalise un échange pour alimenter le dashboard.
 
+    Sans consentement, ni le texte ni la session ne sont conservés :
+    seuls restent les indicateurs (domaine, temps, ressenti, avis).
+
     Retourne l'identifiant de l'interaction : il permet de
     rattacher ensuite l'avis du citoyen (utile / pas utile).
     """
+    purge_expired_data(session)
+
     entry = ConversationLog(
-        session_id=session_id,
-        question=question[:2000],
-        answer=answer[:4000],
+        session_id=session_id if consent else None,
+        question=question[:2000] if consent else NOT_KEPT,
+        answer=answer[:4000] if consent else NOT_KEPT,
+        sentiment=sentiment,
         domain=domain or "inconnu",
         intent=intent or "inconnu",
         confidence=float(confidence or 0.0),
@@ -543,3 +646,73 @@ def build_feedback_stats(
             round(useful / total * 100) if total else None
         ),
     }
+
+
+# La purge tourne au plus une fois par jour, au fil des échanges.
+PURGE_INTERVAL_SECONDS = 24 * 3600
+_last_purge = 0.0
+
+
+def purge_expired_data(
+    session: Session,
+    force: bool = False,
+) -> dict[str, int]:
+    """
+    Applique les durées de conservation annoncées au citoyen :
+    conversations après `CONVERSATION_RETENTION_DAYS`, réclamations
+    closes (traitées ou rejetées) après `COMPLAINT_RETENTION_DAYS`.
+    """
+    global _last_purge
+
+    now = time.monotonic()
+
+    if not force and _last_purge and now - _last_purge < PURGE_INTERVAL_SECONDS:
+        return {}
+
+    _last_purge = now
+    today = datetime.now(timezone.utc)
+    removed = {"conversations": 0, "complaints": 0}
+
+    if settings.conversation_retention_days:
+        limit = today - timedelta(days=settings.conversation_retention_days)
+        removed["conversations"] = int(
+            session.execute(
+                delete(ConversationLog).where(
+                    ConversationLog.created_at < limit
+                )
+            ).rowcount
+            or 0
+        )
+
+    if settings.complaint_retention_days:
+        limit = today - timedelta(days=settings.complaint_retention_days)
+        expired = session.scalars(
+            select(Complaint)
+            .where(Complaint.status.in_(("traitee", "rejetee")))
+            .where(Complaint.updated_at < limit)
+        ).all()
+
+        # Suppression par l'ORM : l'historique suit (cascade).
+        for complaint in expired:
+            session.delete(complaint)
+
+        removed["complaints"] = len(expired)
+
+    session.commit()
+
+    return removed
+
+
+def delete_session_conversations(
+    session: Session,
+    session_id: str,
+) -> int:
+    """Droit à l'effacement : supprime les échanges d'une session."""
+    removed = session.execute(
+        delete(ConversationLog).where(
+            ConversationLog.session_id == session_id
+        )
+    ).rowcount
+    session.commit()
+
+    return int(removed or 0)

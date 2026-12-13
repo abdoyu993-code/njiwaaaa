@@ -19,7 +19,10 @@ sentence-transformers
 joblib
 
 # Génération
-google-genai
+httpx
+
+# Lecture à voix haute (voix dans backend/models/voices, voir README)
+piper-tts
 
 # RAG
 chromadb
@@ -45,4 +48,3 @@ ipykernel
 
 # Tests
 pytest
-httpx

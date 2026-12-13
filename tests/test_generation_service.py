@@ -10,31 +10,24 @@ from backend.app.rag.generation_service import (
 )
 
 
-class Gemini503Error(Exception):
-    code = 503
-
-
-class FailingModels:
-    def __init__(self) -> None:
-        self.calls = 0
-        self.configs: list[Any] = []
-
-    def generate_content(
-        self,
-        **kwargs: Any,
-    ) -> None:
-        self.calls += 1
-        self.configs.append(
-            kwargs["config"]
-        )
-        raise Gemini503Error(
-            "Service Unavailable"
-        )
+class Groq503Error(Exception):
+    status_code = 503
 
 
 class FailingClient:
     def __init__(self) -> None:
-        self.models = FailingModels()
+        self.calls = 0
+        self.requests: list[dict[str, Any]] = []
+
+    def chat(
+        self,
+        **kwargs: Any,
+    ) -> None:
+        self.calls += 1
+        self.requests.append(kwargs)
+        raise Groq503Error(
+            "Service Unavailable"
+        )
 
 
 class FakeRAGService:
@@ -80,7 +73,7 @@ class FakeRAGService:
         }
 
 
-def test_gemini_503_retries_once_then_uses_chunks(
+def test_503_retries_once_then_uses_chunks(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     sleeps: list[float] = []
@@ -95,7 +88,7 @@ def test_gemini_503_retries_once_then_uses_chunks(
         NarsaGenerationService
     )
     service.api_key = "test-only"
-    service.model_name = "gemini-test"
+    service.model_name = "modele-test"
     service.max_contexts = 2
     service.max_retries = 1
     service.retry_base_delay = 1.0
@@ -107,7 +100,7 @@ def test_gemini_503_retries_once_then_uses_chunks(
         "Comment remplacer mon permis perdu ?"
     )
 
-    assert service.client.models.calls == 2
+    assert service.client.calls == 2
     assert sleeps == [1.0]
     assert result["generation_attempts"] == 2
     assert result["generated"] is False
@@ -120,32 +113,26 @@ def test_gemini_503_retries_once_then_uses_chunks(
     assert "Extrait documentaire 3." not in result["answer"]
     assert "Extrait documentaire 4." not in result["answer"]
 
-    config = service.client.models.configs[0]
+    request = service.client.requests[0]
 
-    assert config.max_output_tokens == 600
-    thinking_level = (
-        config.thinking_config.thinking_level
+    assert request["max_tokens"] == (
+        generation_service.MAX_ANSWER_TOKENS
     )
-
-    assert thinking_level.value.lower() == "low"
+    assert request["messages"][0]["role"] == "user"
     assert result["classification_time_ms"] == 10.0
     assert result["retrieval_time_ms"] == 20.0
     assert result["generation_time_ms"] >= 0.0
     assert result["total_time_ms"] >= 0.0
 
 
-class UnexpectedModels:
+class UnexpectedClient:
     @staticmethod
-    def generate_content(
+    def chat(
         **kwargs: Any,
     ) -> None:
         raise AssertionError(
-            "Gemini ne doit pas être appelé."
+            "Le modèle ne doit pas être appelé."
         )
-
-
-class UnexpectedClient:
-    models = UnexpectedModels()
 
 
 class DirectRAGService:
@@ -198,9 +185,9 @@ class DirectRAGService:
         }
 
 
-def test_direct_documentary_answer_avoids_gemini() -> None:
+def test_direct_documentary_answer_avoids_generation() -> None:
     service = object.__new__(NarsaGenerationService)
-    service.model_name = "gemini-test"
+    service.model_name = "modele-test"
     service.max_contexts = 2
     service.max_retries = 1
     service.retry_base_delay = 1.0
@@ -225,39 +212,35 @@ def test_direct_documentary_answer_avoids_gemini() -> None:
     assert ".md" not in result["answer"]
 
 
-class SuccessfulResponse:
-    text = (
-        "Réponse citoyenne concise.\n\n"
-        "Sources consultées\n"
-        "- document_technique.md"
-    )
-    candidates: list[Any] = []
-
-
-class SuccessfulModels:
-    def __init__(self) -> None:
-        self.calls = 0
-        self.configs: list[Any] = []
-
-    def generate_content(
-        self,
-        **kwargs: Any,
-    ) -> SuccessfulResponse:
-        self.calls += 1
-        self.configs.append(kwargs["config"])
-        assert "Fichier :" not in kwargs["contents"]
-        assert "Chemin :" not in kwargs["contents"]
-        return SuccessfulResponse()
-
-
 class SuccessfulClient:
     def __init__(self) -> None:
-        self.models = SuccessfulModels()
+        self.calls = 0
+        self.requests: list[dict[str, Any]] = []
+
+    def chat(
+        self,
+        **kwargs: Any,
+    ) -> dict[str, Any]:
+        self.calls += 1
+        self.requests.append(kwargs)
+        prompt = kwargs["messages"][0]["content"]
+        assert "Fichier :" not in prompt
+        assert "Chemin :" not in prompt
+        return {
+            "message": {
+                "content": (
+                    "Réponse citoyenne concise.\n\n"
+                    "Sources consultées\n"
+                    "- document_technique.md"
+                ),
+            },
+            "finish_reason": "stop",
+        }
 
 
-def test_complex_answer_uses_gemini_and_hides_sources() -> None:
+def test_complex_answer_uses_generation_and_hides_sources() -> None:
     service = object.__new__(NarsaGenerationService)
-    service.model_name = "gemini-test"
+    service.model_name = "modele-test"
     service.max_contexts = 2
     service.max_retries = 1
     service.retry_base_delay = 1.0
@@ -271,43 +254,32 @@ def test_complex_answer_uses_gemini_and_hides_sources() -> None:
         "Comment remplacer mon permis perdu ?"
     )
 
-    assert service.client.models.calls == 1
+    assert service.client.calls == 1
     assert result["generated"] is True
     assert result["extractive"] is False
     assert result["used_contexts_count"] == 2
     assert result["answer"] == "Réponse citoyenne concise."
     assert "Sources consultées" not in result["answer"]
     assert ".md" not in result["answer"]
-    assert (
-        service.client.models.configs[0].max_output_tokens
-        == 600
+    assert service.client.requests[0]["max_tokens"] == (
+        generation_service.MAX_ANSWER_TOKENS
     )
-
-
-class MaxTokensCandidate:
-    finish_reason = "MAX_TOKENS"
-
-
-class MaxTokensResponse:
-    text = "Voici la"
-    candidates = [MaxTokensCandidate()]
-
-
-class MaxTokensModels:
-    def __init__(self) -> None:
-        self.calls = 0
-
-    def generate_content(
-        self,
-        **kwargs: Any,
-    ) -> MaxTokensResponse:
-        self.calls += 1
-        return MaxTokensResponse()
 
 
 class MaxTokensClient:
     def __init__(self) -> None:
-        self.models = MaxTokensModels()
+        self.calls = 0
+
+    def chat(
+        self,
+        **kwargs: Any,
+    ) -> dict[str, Any]:
+        self.calls += 1
+        # Groq signale une réponse tronquée par "length".
+        return {
+            "message": {"content": "Voici la"},
+            "finish_reason": "length",
+        }
 
 
 class PermitProcedureRAGService:
@@ -386,7 +358,7 @@ def test_a_max_tokens_retries_then_uses_complete_fallback(
         sleeps.append,
     )
     service = object.__new__(NarsaGenerationService)
-    service.model_name = "gemini-test"
+    service.model_name = "modele-test"
     service.max_contexts = 2
     service.max_retries = 1
     service.retry_base_delay = 1.0
@@ -400,7 +372,7 @@ def test_a_max_tokens_retries_then_uses_complete_fallback(
         "J’ai perdu mon permis de conduire, que dois-je faire ?"
     )
 
-    assert service.client.models.calls == 2
+    assert service.client.calls == 2
     assert sleeps == [1.0]
     assert result["generated"] is False
     assert result["generation_attempts"] == 2
@@ -473,7 +445,7 @@ class AppointmentRAGService:
 
 def test_c_appointment_extracts_complete_steps_and_verified_link() -> None:
     service = object.__new__(NarsaGenerationService)
-    service.model_name = "gemini-test"
+    service.model_name = "modele-test"
     service.max_contexts = 2
     service.max_retries = 1
     service.retry_base_delay = 1.0
@@ -702,6 +674,21 @@ def test_truncated_answer_is_still_detected() -> None:
             finish_reason="STOP",
         )
         is False
+    )
+
+
+def test_list_ending_without_period_is_complete() -> None:
+    answer = (
+        "Le dossier comprend :\n"
+        "- le certificat de conformité du véhicule\n"
+        "- la quittance de paiement des droits d’immatriculation"
+    )
+
+    assert NarsaGenerationService._is_complete_answer(
+        answer, finish_reason="STOP"
+    )
+    assert not NarsaGenerationService._is_complete_answer(
+        answer, finish_reason=None
     )
 
 

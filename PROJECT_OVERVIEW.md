@@ -7,7 +7,7 @@ Ce dépôt contient la plateforme numérique de la NARSA (Maroc). Elle associe :
 - une classification locale des intentions ;
 - une recherche documentaire RAG sur des documents Markdown versionnés ;
 - une réponse extractive lorsque le contexte est très fiable ;
-- une génération contrôlée par Gemini dans les autres cas ;
+- une génération contrôlée par un modèle hébergé chez Groq dans les autres cas ;
 - un module de réclamations (dépôt, référence de suivi, traitement par un agent) ;
 - un espace administration avec Dashboard IA ;
 - une API FastAPI, une interface web servie par l'API (`frontend/web`) et une
@@ -33,8 +33,8 @@ FastAPI (backend/app/main.py)
   │                    └─ ChromaDB persistante
   │                          ▲
   │                          └─ ingestion des Markdown de backend/data/documents
-  │          └─ Gemini (si l'extraction déterministe ne suffit pas
-  │                     et si GEMINI_API_KEY est configurée)
+  │          └─ Groq (si l'extraction déterministe ne suffit pas
+  │                   et si GROQ_API_KEY est configurée)
   │
   ├─ /complaints ─ dépôt et suivi des réclamations
   └─ /admin ─ authentification agent, traitement des réclamations,
@@ -55,7 +55,7 @@ L'API fournit aussi des endpoints autonomes de classification, de décision et d
 | `backend/app/routes/` | Contrôleurs HTTP : assistant, classification, décision et formulaires. |
 | `backend/app/schemas/` | Contrats Pydantic des requêtes et réponses. |
 | `backend/app/classifier/` | Entraînement, évaluation, vérification/correction de jeu de données et service d'inférence. |
-| `backend/app/rag/` | Ingestion ChromaDB, retriever, orchestration RAG et génération Gemini. |
+| `backend/app/rag/` | Ingestion ChromaDB, retriever, orchestration RAG et génération Groq. |
 | `backend/app/decision/` | Routage conceptuel d'une intention vers `clarification`, `mcp`, `direct_response` ou `rag`. |
 | `backend/app/core/` | Configuration centrale (`config.py`, lecture du `.env`) et sécurité de l'espace agent (`security.py`, jetons signés HMAC). |
 | `backend/app/database/` | Session SQLAlchemy et modèles `Complaint`, `ComplaintEvent`, `ConversationLog`. |
@@ -80,18 +80,18 @@ L'API fournit aussi des endpoints autonomes de classification, de décision et d
 | `reports/figures/` | Graphiques de distribution, confiance et matrices de confusion. |
 | `notebooks/` | Dossier prévu pour notebooks ; il est vide dans l'état analysé. |
 | `requirements.txt` | Dépendances Python déclarées. |
-| `.env` | Configuration locale, notamment attendue pour `GEMINI_API_KEY`; il ne doit pas être versionné. |
+| `.env` | Configuration locale, notamment attendue pour `GROQ_API_KEY`; il ne doit pas être versionné. |
 
 ## Flux d'une requête utilisateur
 
 1. L'utilisateur saisit son message dans l'interface web (`frontend/web/app.js`) ou dans Streamlit. L'interface conserve l'historique, retrouve le dernier contexte métier valable (`question`, `domain`, `intent`) et envoie `POST /ask` avec `question`, `top_k`, un `session_id` et éventuellement `context`.
-2. `backend/app/routes/ask.py` traite d'abord localement les salutations/remerciements. Il intercepte aussi les demandes explicites de PDF et les suivis contextuels de formulaire : ces chemins n'appellent ni le RAG ni Gemini.
+2. `backend/app/routes/ask.py` traite d'abord localement les salutations/remerciements. Il intercepte aussi les demandes explicites de PDF et les suivis contextuels de formulaire : ces chemins n'appellent ni le RAG ni le modèle de génération.
 3. Pour une question dépendante courte (« et les documents ? », « donne-moi le formulaire »), la question précédente est concaténée à la requête effective. Une question indépendante ignore ce contexte.
 4. `generate_answer()` appelle `NarsaGenerationService.answer()`, qui appelle `NarsaRAGService.search()`.
 5. Le RAG classifie la question. Sous le seuil 0,60, il tente d'abord une recherche documentaire directe : si un extrait atteint un score composite d'au moins 0,55, la réponse est produite malgré l'incertitude (`low_confidence_rescue`, aucun formulaire n'est alors proposé) ; sinon une reformulation est demandée avec la liste des sujets couverts. Une demande générique de carte grise sans cas identifié déclenche toujours une clarification.
 6. Il enrichit ensuite la requête avec des mots-clés spécifiques à l'intention, recherche dans ChromaDB, reclassifie les candidats et écarte ceux sous le score 0,30.
-7. Si aucun contexte n'est fiable, l'API retourne une réponse de prudence. Si un unique contexte est très solide, une réponse extractive est construite localement. Sinon, au plus deux contextes distincts sont injectés dans un prompt Gemini.
-8. Gemini reçoit des contraintes explicites : répondre en français, s'appuyer exclusivement sur les extraits, ne rien inventer et ne pas exposer les détails internes. Après une erreur temporaire ou une sortie incomplète, un seul nouvel essai est effectué ; ensuite une réponse extractive de repli est retournée.
+7. Si aucun contexte n'est fiable, l'API retourne une réponse de prudence. Si un unique contexte est très solide, une réponse extractive est construite localement. Sinon, au plus deux contextes distincts sont injectés dans le prompt du modèle.
+8. Le modèle reçoit des contraintes explicites : répondre en français, s'appuyer exclusivement sur les extraits, ne rien inventer et ne pas exposer les détails internes. Après une erreur temporaire ou une sortie incomplète, un seul nouvel essai est effectué ; ensuite une réponse extractive de repli est retournée.
 9. La route `/ask` ajoute les formulaires locaux correspondant à l'intention, les sources, le statut, et les métriques de temps. Streamlit affiche la réponse ; les sources et métriques ne sont visibles qu'en mode technique.
 
 ## RAG : indexation et recherche
@@ -121,7 +121,7 @@ Le retriever se trouve dans `backend/app/rag/retriever.py`, classe `NarsaRetriev
 Le générateur est `backend/app/rag/generation_service.py`, classe `NarsaGenerationService`.
 
 - Chemin rapide : extraction locale si une seule source et un seul chunk correspondent à l'intention, avec score >= 0,88, couverture suffisante et contenu court.
-- Chemin génératif : `google-genai`, modèle `gemini-3.5-flash` par défaut, surchargeable par `GEMINI_MODEL`; température 0,3, maximum 600 tokens, niveau de réflexion faible.
+- Chemin génératif : API Groq (compatible OpenAI, appelée avec `httpx`), modèle `openai/gpt-oss-120b` par défaut, surchargeable par `GROQ_MODEL`, repli `openai/gpt-oss-20b`; température 0,3, maximum 1 024 tokens, raisonnement faible.
 - Résilience : une seule nouvelle tentative pour les erreurs 429/5xx, délais et réponses incomplètes ; repli documentaire sans génération en cas d'échec.
 
 ## Classification et décision
@@ -233,7 +233,7 @@ La communication Streamlit-backend est concentrée dans `frontend/app.py` : `API
 - Streamlit et Requests pour l'interface web.
 - Sentence Transformers, scikit-learn, NumPy, Pandas et Joblib pour les embeddings et la classification.
 - ChromaDB pour la recherche vectorielle persistante.
-- Google GenAI / Gemini pour la génération finale.
+- Groq (gpt-oss pour la génération finale, Whisper pour la transcription vocale), appelé avec HTTPX.
 - Pytest et HTTPX pour les tests ; Matplotlib/Seaborn/Jupyter pour l'analyse.
 - LangChain, `langchain-community`, `langchain-text-splitters`, PyPDF et SQLAlchemy figurent dans les dépendances mais ne sont pas importés par le chemin applicatif actuel.
 
@@ -243,7 +243,7 @@ Les tests se trouvent dans `tests/` et s'exécutent avec `pytest`.
 
 - `test_ask.py` : chemins de l'endpoint `/ask` (messages simples, défaut `top_k`, formulaires, clarification).
 - `test_conversation.py` : continuité de contexte et clarification carte grise.
-- `test_generation_service.py` : extraction, prompt/Gemini simulé, retry et replis.
+- `test_generation_service.py` : extraction, prompt/modèle simulé, retry et replis.
 - `test_visit_technique_retrieval.py` : règles de désambiguïsation visite technique/mutation.
 - `test_forms.py` : inventaire et téléchargement réel des PDF.
 - `test_frontend_rendering.py` : fonctions de rendu et visibilité conditionnelle des détails.
@@ -256,12 +256,12 @@ Les tests se trouvent dans `tests/` et s'exécutent avec `pytest`.
 
 ## Points sensibles et risques
 
-1. **Secrets et dépendances externes.** `GEMINI_API_KEY` active la génération. Depuis la version 2.0, son absence n'empêche plus le démarrage : le service bascule en mode documentaire et construit ses réponses uniquement à partir des extraits (`generation_error: generation_disabled`). `google-genai` figure désormais dans `requirements.txt`. En production, `ADMIN_SECRET` et `ADMIN_PASSWORD` doivent impérativement être changés.
+1. **Secrets et dépendances externes.** `GROQ_API_KEY` active la génération et la transcription vocale. Son absence n'empêche pas le démarrage : le service bascule en mode documentaire et construit ses réponses uniquement à partir des extraits (`generation_error: generation_disabled`). L'offre gratuite de Groq est plafonnée (environ 8 000 tokens par minute et 1 000 requêtes par jour et par modèle). En production, `ADMIN_SECRET` et `ADMIN_PASSWORD` doivent impérativement être changés.
 2. **Cohérence du corpus.** Tout ajout ou changement des Markdown impose de relancer `ingest_documents.py`. Sinon ChromaDB reste périmée. L'ingestion efface l'index actuel avant reconstruction.
 3. **Artefacts versionnés et compatibilité.** Le classifieur dépend de quatre fichiers cohérents dans `backend/models/`. Un nouvel entraînement doit publier ensemble modèle, encodeur, mapping, nom de modèle et embeddings d'évaluation.
 4. **Règles heuristiques fragiles.** La détection de suivis, de formulaires, de procédure, de carte grise et de contexte repose sur des listes de marqueurs français. Les formulations, accents, darija ou messages plus longs peuvent contourner ces chemins.
 5. **Écart entre routeur et chat.** `/route` annonce un branchement MCP/direct, mais `/ask` ne l'utilise pas et `mcp_tools/` est vide. Il faut éviter de présumer qu'une prise de rendez-vous ou un paiement est réellement exécuté.
-6. **Performance/mémoire.** Le modèle d'embedding est chargé deux fois dans le même processus (classification et retriever), et Gemini peut ajouter un appel réseau puis un retry. Le frontend attend jusqu'à 120 secondes.
+6. **Performance/mémoire.** Le modèle d'embedding est chargé deux fois dans le même processus (classification et retriever), et la génération peut ajouter un appel réseau puis un retry. Le frontend attend jusqu'à 120 secondes.
 7. **Contrat frontend.** L'interface web utilise l'origine courante : servie par FastAPI, elle fonctionne sans configuration. L'interface Streamlit historique reste codée en dur sur `127.0.0.1:8000`.
 8. **Sources et sécurité des réponses.** Les données documentaires sont le référentiel réel. Les seuils 0,30/0,60/0,88 et les hints d'intention déterminent fortement ce qui est répondu. La génération est contrainte par prompt, mais une vérification métier/versionnage des documents reste nécessaire, en particulier pour des tarifs, délais et procédures réglementaires.
 9. **Formulaires séparés du RAG.** Les PDF sont servis uniquement depuis `backend/data/forms` via une liste blanche. Les copies sous `data/documents/.../formulaires` ne sont pas indexées ni directement servies ; maintenir les deux emplacements peut créer des divergences.
@@ -279,15 +279,15 @@ streamlit run frontend/app.py
 # Reconstruction volontaire de l'index RAG (destructive)
 python -m backend.app.rag.ingest_documents
 
-# Vérification de la connexion Gemini
-python -m backend.app.rag.check_gemini
+# Vérification de la connexion Groq
+python -m backend.app.rag.check_groq
 
 # Tests
 pytest
 ```
 
 Avant le premier lancement, copier `.env.example` vers `.env`. La clé
-`GEMINI_API_KEY` est facultative : sans elle, l'assistant répond en mode
+`GROQ_API_KEY` est facultative : sans elle, l'assistant répond en mode
 documentaire. `.env.example` documente toutes les variables disponibles.
 
 
@@ -317,8 +317,9 @@ Quatre leviers expliquent ce gain :
    telle quelle tant que les documents sources sont inchangés ;
    les questions contenant des données personnelles (numéros,
    emails) sont exclues du cache.
-4. **Gestion des quotas Gemini.** Un dépassement de quota (429)
-   n'est plus réessayé : le modèle est mis au repos et l'assistant
+4. **Gestion des quotas.** Un dépassement de quota (429)
+   n'est plus réessayé : le modèle est mis au repos (durée annoncée
+   par Groq dans `retry-after`, sinon 60 s) et l'assistant
    bascule sur un modèle de repli. Quand tous sont épuisés, la
    réponse documentaire est produite immédiatement au lieu de
    perdre une seconde sur un appel voué à l'échec.

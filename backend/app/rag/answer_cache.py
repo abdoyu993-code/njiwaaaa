@@ -15,7 +15,7 @@ from backend.app.core.config import settings
 Cache des réponses documentaires.
 
 Deux citoyens qui posent la même question reçoivent la même
-réponse : la recalculer (et surtout rappeler Gemini) n'apporte
+réponse : la recalculer (et surtout rappeler Groq) n'apporte
 rien. Le cache est invalidé dès que les documents sources
 changent, afin de ne jamais servir une information périmée.
 

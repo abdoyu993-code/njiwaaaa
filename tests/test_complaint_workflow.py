@@ -54,6 +54,7 @@ def create_complaint(
                 "technique pour un motif non conforme aux "
                 "critères affichés."
             ),
+            "consent": True,
         },
     )
 

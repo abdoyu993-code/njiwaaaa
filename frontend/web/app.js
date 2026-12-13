@@ -17,16 +17,62 @@
   const $$ = (selector, root) =>
     Array.from((root || document).querySelectorAll(selector));
 
+  function prefersReducedMotion() {
+    return window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+  }
+
+  // Fait monter un chiffre jusqu'à sa valeur (ease-out, 700 ms).
+  function countUp(element, target, format) {
+    const value = Number(target) || 0;
+
+    if (prefersReducedMotion() || value === 0) {
+      element.textContent = format(value);
+      return;
+    }
+
+    const start = performance.now();
+    const duration = 700;
+
+    const step = (now) => {
+      const progress = Math.min((now - start) / duration, 1);
+      const eased = 1 - Math.pow(1 - progress, 3);
+      element.textContent = format(Math.round(value * eased));
+      if (progress < 1) requestAnimationFrame(step);
+    };
+
+    requestAnimationFrame(step);
+  }
+
+  // L'indigo NARSA mène, les autres parts restent en tons neutres alternés clair/foncé.
   const SERIES = [
-    "#2a78d6",
-    "#eb6834",
-    "#1baf7a",
-    "#eda100",
-    "#e87ba4",
-    "#008300",
-    "#4a3aa7",
-    "#e34948",
+    "#4057aa",
+    "#aab6e3",
+    "#27356b",
+    "#8a97ad",
+    "#d3dae6",
+    "#6f82c6",
+    "#5e6e88",
+    "#dde3f4",
   ];
+
+  // Ressenti : deux pôles (orange, sarcelle) autour d'un gris neutre.
+  const MOOD = {
+    negatif: { label: "Mécontent", color: "#e0612f" },
+    neutre: { label: "Neutre", color: "#c9d2e0" },
+    positif: { label: "Satisfait", color: "#1a9fa9" },
+  };
+
+  function moodTag(sentiment) {
+    const mood = MOOD[sentiment];
+
+    return mood
+      ? '<span class="mood-tag"><span class="mood-tag__dot" style="background:' +
+          mood.color +
+          '"></span>' +
+          mood.label +
+          "</span>"
+      : '<span class="muted">—</span>';
+  }
 
   const DOMAIN_LABELS = {
     permis: "Permis de conduire",
@@ -87,7 +133,11 @@
       options || {}
     );
 
-    if (config.body && typeof config.body !== "string") {
+    if (
+      config.body &&
+      typeof config.body !== "string" &&
+      !(config.body instanceof FormData)
+    ) {
       config.body = JSON.stringify(config.body);
       config.headers["Content-Type"] = "application/json";
     }
@@ -228,6 +278,7 @@
     assistant: "page-assistant",
     reclamation: "page-reclamation",
     suivi: "page-suivi",
+    confidentialite: "page-confidentialite",
     admin: "page-admin",
     dashboard: "page-dashboard",
   };
@@ -723,6 +774,260 @@
 
   /* -------------------------------- Chat ----------------------------- */
 
+  /* ----------------------- Données personnelles ---------------------- */
+
+  // Loi 09-08 : accord demandé avant de conserver les conversations
+  // et d'envoyer la voix au service de transcription.
+  const Consent = {
+    KEY: "narsa-consent",
+
+    value() {
+      return localStorage.getItem(this.KEY);
+    },
+
+    accepted() {
+      return this.value() === "accepted";
+    },
+
+    init() {
+      $$("[data-consent]").forEach((button) => {
+        button.addEventListener("click", () =>
+          this.set(button.dataset.consent)
+        );
+      });
+      $("#erase-conversations").addEventListener("click", () =>
+        this.erase()
+      );
+      this.render();
+      this.loadPolicy();
+    },
+
+    set(value) {
+      localStorage.setItem(this.KEY, value);
+      this.render();
+    },
+
+    ask() {
+      $("#consent-banner").hidden = false;
+    },
+
+    render() {
+      const value = this.value();
+
+      $("#consent-banner").hidden = Boolean(value);
+      $("#consent-state").textContent =
+        value === "accepted"
+          ? "Vous avez accepté : vos conversations sont conservées et la dictée vocale est active."
+          : value === "refused"
+            ? "Vous avez refusé : vos conversations ne sont pas conservées et la dictée vocale est désactivée."
+            : "Vous n'avez pas encore fait de choix.";
+    },
+
+    // Les durées affichées sont celles que la purge applique.
+    async loadPolicy() {
+      try {
+        const policy = await apiRequest("/privacy");
+        const days = (value) =>
+          value ? value + " jours" : "sans limite de durée";
+
+        $$('[data-retention="conversations"]').forEach((node) => {
+          node.textContent = days(policy.conversation_retention_days);
+        });
+        $$('[data-retention="complaints"]').forEach((node) => {
+          node.textContent = days(policy.complaint_retention_days);
+        });
+        $$("[data-privacy-contact]").forEach((link) => {
+          link.textContent = policy.contact;
+          link.href = "mailto:" + policy.contact;
+        });
+      } catch (error) {
+        // Les valeurs par défaut du HTML restent affichées.
+      }
+    },
+
+    async erase() {
+      const box = $("#privacy-feedback");
+
+      try {
+        const data = await apiRequest(
+          "/privacy/conversations?session_id=" +
+            encodeURIComponent(Chat.sessionId),
+          { method: "DELETE" }
+        );
+        box.textContent = data.deleted
+          ? data.deleted + " échange(s) effacé(s) de nos serveurs."
+          : "Aucune conversation n'est conservée pour ce navigateur.";
+        box.classList.add("alert--ok");
+      } catch (error) {
+        box.textContent = error.message;
+        box.classList.remove("alert--ok");
+      }
+
+      box.hidden = false;
+    },
+  };
+
+  /* ---------------------------- Lecture vocale ----------------------- */
+
+  // Voix Piper calculées par notre serveur : la même voix française ou
+  // arabe sur tous les appareils, sans service extérieur.
+  const Speech = {
+    supported: "Audio" in window,
+    auto: false,
+    current: null,
+    audio: null,
+    ticket: 0,
+
+    init() {
+      const toggle = $("#chat-tts");
+
+      if (!this.supported || !toggle) return;
+
+      toggle.hidden = false;
+      this.auto = localStorage.getItem("narsa-tts") === "1";
+      this.renderToggle();
+      toggle.addEventListener("click", () => {
+        this.auto = !this.auto;
+        localStorage.setItem("narsa-tts", this.auto ? "1" : "0");
+        if (!this.auto) this.stop();
+        this.renderToggle();
+      });
+    },
+
+    renderToggle() {
+      const toggle = $("#chat-tts");
+      toggle.setAttribute("aria-pressed", String(this.auto));
+      toggle.title = this.auto
+        ? "Les réponses sont lues à voix haute"
+        : "Lire automatiquement les réponses";
+    },
+
+    text(answer) {
+      return String(answer || "")
+        .replace(/https?:\/\/\S+/g, "")
+        .replace(/[*#_`>]/g, "")
+        .replace(/^\s*(?:\d+[.)]|[-•])\s+/gm, "")
+        // Un point en fin d'élément de liste : la voix marque une pause.
+        .replace(/([^\s.!?؟:;,،؛])[ \t]*\n/g, "$1.\n")
+        .trim();
+    },
+
+    // Compte les lettres : un terme arabe cité dans une réponse française
+    // ne fait pas basculer la lecture en arabe.
+    language(text) {
+      const arabic = (text.match(/[؀-ۿ]/g) || []).length;
+      const latin = (text.match(/[A-Za-zÀ-ÿ]/g) || []).length;
+      return arabic > latin ? "ar" : "fr";
+    },
+
+    // Groupes de phrases d'environ 250 caractères : le premier revient en
+    // moins d'une seconde, le suivant se prépare pendant la lecture.
+    chunks(text) {
+      const chunks = [];
+      let chunk = "";
+
+      for (const sentence of text.match(/[^.!?؟\n]+[.!?؟]*\s*/g) || []) {
+        if (chunk && chunk.length + sentence.length > 250) {
+          chunks.push(chunk);
+          chunk = "";
+        }
+        chunk += sentence;
+      }
+      chunks.push(chunk);
+
+      // Le serveur refuse plus de 1 000 caractères par appel.
+      return chunks.map((part) => part.trim().slice(0, 1000)).filter(Boolean);
+    },
+
+    async fetchAudio(text, lang) {
+      const response = await fetch(API_BASE + "/ask/speech", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ text, language: lang }),
+      });
+
+      if (!response.ok) throw new Error(`Erreur ${response.status}`);
+
+      return URL.createObjectURL(await response.blob());
+    },
+
+    // Se termine à la fin de l'extrait, ou dès que la lecture est arrêtée.
+    play(url) {
+      return new Promise((resolve, reject) => {
+        const audio = new Audio(url);
+        this.audio = audio;
+        audio.onended = audio.onpause = resolve;
+        audio.onerror = reject;
+        audio.play().catch(reject);
+      }).finally(() => URL.revokeObjectURL(url));
+    },
+
+    async speak(answer, button) {
+      this.stop();
+      const ticket = this.ticket;
+
+      const text = this.text(answer);
+      if (!text) return;
+
+      const lang = this.language(text);
+      const chunks = this.chunks(text);
+      if (!chunks.length) return;
+
+      let next = this.fetchAudio(chunks[0], lang);
+
+      this.current = button || null;
+
+      if (button) {
+        button.classList.add("is-speaking");
+        $("span", button).textContent = "Arrêter";
+      }
+
+      try {
+        for (let index = 0; index < chunks.length; index += 1) {
+          const url = await next;
+
+          // Arrêt ou autre lecture demandés pendant la préparation.
+          if (ticket !== this.ticket) {
+            URL.revokeObjectURL(url);
+            break;
+          }
+
+          next = chunks[index + 1] ? this.fetchAudio(chunks[index + 1], lang) : null;
+          // Son erreur éventuelle est traitée quand vient son tour.
+          if (next) next.catch(() => {});
+
+          await this.play(url);
+          if (ticket !== this.ticket) break;
+        }
+
+        if (ticket === this.ticket) this.reset();
+      } catch (error) {
+        if (ticket === this.ticket) {
+          this.reset();
+          if (button) $("span", button).textContent = "Lecture indisponible";
+        }
+      } finally {
+        // Extrait préparé d'avance mais jamais lu.
+        if (next) next.then(URL.revokeObjectURL, () => {});
+      }
+    },
+
+    reset() {
+      if (this.current) {
+        this.current.classList.remove("is-speaking");
+        $("span", this.current).textContent = "Écouter";
+      }
+      this.current = null;
+    },
+
+    stop() {
+      this.ticket += 1;
+      if (this.audio) this.audio.pause();
+      this.audio = null;
+      this.reset();
+    },
+  };
+
   const Chat = {
     sessionId: null,
     context: null,
@@ -770,13 +1075,7 @@
         });
       }
 
-      this.appendAssistant({
-        answer:
-          "Bonjour 👋 Je suis l'assistant intelligent de la NARSA. " +
-          "Posez-moi une question sur le permis, la carte grise, la " +
-          "visite technique, les infractions ou la prévention routière.",
-        status: "local_response",
-      });
+      // L'accueil (#chat-welcome) tient lieu de message de bienvenue.
     },
 
     focus() {
@@ -786,7 +1085,10 @@
     },
 
     scrollToEnd() {
-      this.messages.scrollTop = this.messages.scrollHeight;
+      this.messages.scrollTo({
+        top: this.messages.scrollHeight,
+        behavior: prefersReducedMotion() ? "auto" : "smooth",
+      });
     },
 
     appendUser(question) {
@@ -811,8 +1113,9 @@
       const node = document.createElement("div");
       node.className = "msg msg--bot";
       node.id = "typing-indicator";
+      node.setAttribute("aria-label", "L'assistant rédige sa réponse");
       node.innerHTML =
-        '<span class="msg__avatar"><svg class="ico"><use href="#i-chat"/></svg></span>' +
+        '<span class="msg__avatar"><svg class="ico"><use href="#i-bot"/></svg></span>' +
         '<div class="msg__bubble"><span class="typing">' +
         "<span></span><span></span><span></span></span></div>";
 
@@ -826,7 +1129,7 @@
       node.className = "msg msg--bot";
 
       let html =
-        '<span class="msg__avatar"><svg class="ico"><use href="#i-chat"/></svg></span>' +
+        '<span class="msg__avatar"><svg class="ico"><use href="#i-bot"/></svg></span>' +
         '<div class="msg__bubble">' +
         renderRichText(data.answer);
 
@@ -867,6 +1170,18 @@
         html += "</div>";
       }
 
+      // Usager mécontent : un conseiller humain lui est proposé.
+      const sentiment = (data.metadata || {}).sentiment;
+
+      if (sentiment && sentiment.label === "negatif") {
+        html +=
+          '<div class="escalation">' +
+          '<span class="escalation__icon"><svg class="ico"><use href="#i-headset"/></svg></span>' +
+          '<div class="escalation__text"><strong>Parler à un conseiller</strong>' +
+          "<span>0537 71 17 17, du lundi au vendredi de 08h30 à 16h30</span></div>" +
+          '<a class="btn btn--ghost btn--sm" href="#/reclamation">Déposer une réclamation</a>' +
+          "</div>";
+      }
 
       // Niveau de confiance en clair + accès aux sources.
       if (data.status && data.status !== "local_response") {
@@ -874,6 +1189,33 @@
         const sources = (data.sources || []).slice(0, 3);
         const meta = data.metadata || {};
         const interactionId = meta.interaction_id;
+
+        // Les documents cités : le moment fort de la réponse.
+        if (sources.length) {
+          html +=
+            '<div class="msg__sources">' +
+            sources
+              .map(
+                (source) =>
+                  '<button class="source-card" type="button" data-source="' +
+                  escapeHtml(source.relative_path || "") +
+                  '" data-source-title="' +
+                  escapeHtml(source.title || "Document") +
+                  '">' +
+                  '<span class="source-card__icon"><svg class="ico"><use href="#i-file"/></svg></span>' +
+                  '<span class="source-card__body">' +
+                  "<small>Document officiel NARSA</small>" +
+                  "<strong>" +
+                  escapeHtml(
+                    source.title || source.filename || "Document"
+                  ) +
+                  "</strong></span>" +
+                  '<svg class="ico source-card__chevron"><use href="#i-chevron"/></svg>' +
+                  "</button>"
+              )
+              .join("") +
+            "</div>";
+        }
 
         html +=
           '<div class="msg__footer">' +
@@ -888,22 +1230,6 @@
               '">' +
               verdict.label +
               "</span>") +
-          sources
-            .map(
-              (source, index) =>
-                '<button class="link-source" type="button" data-source="' +
-                escapeHtml(source.relative_path || "") +
-                '" data-source-title="' +
-                escapeHtml(source.title || "Document") +
-                '">[Source ' +
-                (index + 1) +
-                "] " +
-                escapeHtml(
-                  source.title || source.filename || "document"
-                ) +
-                "</button>"
-            )
-            .join("") +
           '<button class="link-source" type="button" data-tech>' +
           "Détails techniques</button>" +
           "</div>";
@@ -915,10 +1241,10 @@
             "<span>Cette réponse vous a-t-elle été utile ?</span>" +
             '<button class="feedback__btn" type="button" data-feedback="1" data-interaction="' +
             interactionId +
-            '" aria-label="Réponse utile">👍 Oui</button>' +
+            '">Oui</button>' +
             '<button class="feedback__btn" type="button" data-feedback="0" data-interaction="' +
             interactionId +
-            '" aria-label="Réponse pas utile">👎 Non</button>' +
+            '">Non</button>' +
             "</div>";
         }
 
@@ -945,6 +1271,14 @@
           "<span><strong>Langue détectée :</strong> " +
           escapeHtml(meta.language || "fr") +
           "</span>" +
+          (meta.sentiment
+            ? "<span><strong>Ressenti :</strong> " +
+              escapeHtml(meta.sentiment.label) +
+              ((meta.sentiment.mots || []).length
+                ? " (" + escapeHtml(meta.sentiment.mots.join(", ")) + ")"
+                : "") +
+              "</span>"
+            : "") +
           "<span><strong>Temps :</strong> " +
           formatDuration(meta.total_time_ms) +
           " (classification " +
@@ -998,6 +1332,13 @@
           "</div>";
       }
 
+      if (Speech.supported) {
+        html +=
+          '<button class="msg__listen" type="button" data-listen>' +
+          '<svg class="ico"><use href="#i-volume"/></svg><span>Écouter</span>' +
+          "</button>";
+      }
+
       html +=
         '<span class="msg__time">' +
         new Date().toLocaleTimeString("fr-FR", {
@@ -1007,6 +1348,15 @@
         "</span></div>";
 
       node.innerHTML = html;
+
+      const listen = $("[data-listen]", node);
+
+      if (listen) {
+        listen.addEventListener("click", () => {
+          if (listen.classList.contains("is-speaking")) Speech.stop();
+          else Speech.speak(data.answer, listen);
+        });
+      }
 
       $$("[data-related]", node).forEach((button) => {
         button.addEventListener("click", () => {
@@ -1049,6 +1399,8 @@
 
       this.messages.appendChild(node);
       this.scrollToEnd();
+
+      if (Speech.auto && listen) Speech.speak(data.answer, listen);
     },
 
     async sendFeedback(interactionId, helpful, block) {
@@ -1079,6 +1431,7 @@
       this.busy = true;
       this.input.value = "";
       $("#chat-send").disabled = true;
+      $("#chat-welcome").hidden = true;
       this.appendUser(question);
 
       const typing = this.appendTyping();
@@ -1088,6 +1441,7 @@
           question: question,
           top_k: 3,
           session_id: this.sessionId,
+          consent: Consent.accepted(),
         };
 
         if (this.context) payload.context = this.context;
@@ -1115,9 +1469,10 @@
         typing.remove();
         this.appendAssistant({
           answer:
-            "Le service est momentanément indisponible : " +
+            "Le service est momentanément indisponible (" +
             error.message +
-            "\n\nVérifiez que l'API NARSA est démarrée, puis réessayez.",
+            "). Réessayez dans quelques instants ou appelez " +
+            "le 0537 71 17 17.",
           status: "error",
         });
       } finally {
@@ -1335,6 +1690,7 @@
         const text = String(value).trim();
         if (text) payload[key] = text;
       });
+      payload.consent = form.elements.consent.checked;
 
       try {
         const data = await apiRequest("/complaints", {
@@ -1611,7 +1967,7 @@
       return tooltip;
     },
 
-    line(container, series) {
+    line(container, series, extra) {
       container.innerHTML = "";
 
       if (!series.length) {
@@ -1639,15 +1995,17 @@
         innerHeight -
         (value / maxValue) * innerHeight;
 
-      const linePath = series
-        .map(
-          (point, index) =>
-            (index ? "L" : "M") +
-            pointX(index).toFixed(1) +
-            " " +
-            pointY(point.count).toFixed(1)
-        )
-        .join(" ");
+      const pathFor = (value) =>
+        series
+          .map(
+            (point, index) =>
+              (index ? "L" : "M") +
+              pointX(index).toFixed(1) +
+              " " +
+              pointY(value(point)).toFixed(1)
+          )
+          .join(" ");
+      const linePath = pathFor((point) => point.count);
 
       const areaPath =
         linePath +
@@ -1676,8 +2034,8 @@
           height +
           '" role="img" aria-label="Évolution des interactions par jour">',
         '<defs><linearGradient id="areaGrad" x1="0" y1="0" x2="0" y2="1">' +
-          '<stop offset="0%" stop-color="#2a78d6" stop-opacity=".22"/>' +
-          '<stop offset="100%" stop-color="#2a78d6" stop-opacity="0"/>' +
+          '<stop offset="0%" stop-color="#4057aa" stop-opacity=".22"/>' +
+          '<stop offset="100%" stop-color="#4057aa" stop-opacity="0"/>' +
           "</linearGradient></defs>",
       ];
 
@@ -1708,7 +2066,25 @@
       svg.push(
         '<path d="' +
           linePath +
-          '" fill="none" stroke="#2a78d6" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/>'
+          '" fill="none" stroke="#4057aa" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/>'
+      );
+
+      if (extra) {
+        svg.push(
+          '<path d="' +
+            pathFor((point) => point[extra.key] || 0) +
+            '" fill="none" stroke="' +
+            extra.color +
+            '" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/>'
+        );
+      }
+
+      svg.push(
+        '<line class="chart__cross" y1="' +
+          padding.top +
+          '" y2="' +
+          (padding.top + innerHeight) +
+          '" stroke="#94a3b8" stroke-width="1" visibility="hidden"/>'
       );
 
       series.forEach((point, index) => {
@@ -1731,7 +2107,7 @@
             pointX(index).toFixed(1) +
             '" cy="' +
             pointY(point.count).toFixed(1) +
-            '" r="4" fill="#ffffff" stroke="#2a78d6" stroke-width="2" ' +
+            '" r="4" fill="#ffffff" stroke="#4057aa" stroke-width="2" ' +
             'data-index="' +
             index +
             '"/>'
@@ -1739,10 +2115,24 @@
       });
 
       svg.push("</svg>");
+
+      if (extra) {
+        svg.push(
+          '<div class="legend">' +
+            '<span class="legend__item"><span class="legend__swatch" style="background:#4057aa"></span>Messages</span>' +
+            '<span class="legend__item"><span class="legend__swatch" style="background:' +
+            extra.color +
+            '"></span>' +
+            escapeHtml(extra.label) +
+            "</span></div>"
+        );
+      }
+
       container.innerHTML = svg.join("");
 
       const tooltip = this.ensureTooltip(container);
       const svgNode = container.querySelector("svg");
+      const cross = svgNode.querySelector(".chart__cross");
 
       svgNode.addEventListener("mousemove", (event) => {
         const rect = svgNode.getBoundingClientRect();
@@ -1762,17 +2152,27 @@
           formatDate(point.date) +
           "</strong><br />" +
           point.count +
-          " interaction" +
-          (point.count > 1 ? "s" : "");
+          " message" +
+          (point.count > 1 ? "s" : "") +
+          (extra
+            ? "<br />" +
+              (point[extra.key] || 0) +
+              " " +
+              escapeHtml(extra.tooltip || extra.label)
+            : "");
         tooltip.style.left =
           (pointX(index) / ratio).toFixed(1) + "px";
         tooltip.style.top =
           (pointY(point.count) / ratio).toFixed(1) + "px";
         tooltip.classList.add("is-visible");
+        cross.setAttribute("x1", pointX(index).toFixed(1));
+        cross.setAttribute("x2", pointX(index).toFixed(1));
+        cross.setAttribute("visibility", "visible");
       });
 
       svgNode.addEventListener("mouseleave", () => {
         tooltip.classList.remove("is-visible");
+        cross.setAttribute("visibility", "hidden");
       });
     },
 
@@ -1946,6 +2346,206 @@
   };
 
   /* ------------------------- Espace administration ------------------- */
+
+  /* --------------------------- Dictée vocale --------------------------- */
+
+  // Le message vocal est transcrit par l'API (Whisper) puis placé
+  // dans le champ : le citoyen le relit avant de l'envoyer.
+  const Voice = {
+    MAX_SECONDS: 120,
+    state: "idle", // idle | recording | transcribing
+    recorder: null,
+    stream: null,
+    chunks: [],
+    timer: null,
+    startedAt: 0,
+
+    init() {
+      this.button = $("#chat-voice");
+
+      if (!this.button) return;
+
+      this.button.hidden = false;
+      this.button.addEventListener("click", () => {
+        const reason = this.unsupportedReason();
+
+        if (reason) {
+          this.notify(reason);
+          return;
+        }
+
+        // La voix part au service de transcription : accord requis.
+        if (this.state === "idle" && !Consent.accepted()) {
+          this.notify(
+            "La dictée vocale envoie votre voix à un service d'IA externe " +
+              "pour la transcrire. Acceptez-le dans le bandeau « Vos données " +
+              "personnelles » pour l'utiliser."
+          );
+          Consent.ask();
+          return;
+        }
+
+        if (this.state === "idle") this.start();
+        else if (this.state === "recording") this.stop();
+      });
+    },
+
+    // Le bouton reste visible : un clic explique pourquoi la
+    // dictée n'est pas possible plutôt que de la cacher sans un mot.
+    unsupportedReason() {
+      if (!window.isSecureContext) {
+        return (
+          "La dictée vocale nécessite une connexion sécurisée. " +
+          "Ouvrez le portail via http://localhost:8000 ou en HTTPS."
+        );
+      }
+
+      if (
+        !navigator.mediaDevices ||
+        !navigator.mediaDevices.getUserMedia ||
+        typeof window.MediaRecorder === "undefined"
+      ) {
+        return (
+          "Votre navigateur ne permet pas l'enregistrement audio. " +
+          "Utilisez une version récente de Chrome, Edge, Firefox ou Safari."
+        );
+      }
+
+      return "";
+    },
+
+    setState(state) {
+      this.state = state;
+      this.button.dataset.state = state;
+      this.button.disabled = state === "transcribing";
+      this.button.setAttribute(
+        "aria-label",
+        state === "recording"
+          ? "Arrêter l'enregistrement"
+          : state === "transcribing"
+            ? "Transcription en cours"
+            : "Dicter un message vocal"
+      );
+      Chat.input.placeholder =
+        state === "recording"
+          ? "Je vous écoute… touchez ■ pour terminer"
+          : state === "transcribing"
+            ? "Transcription en cours…"
+            : "Posez votre message ou dictez-le...";
+    },
+
+    pickMimeType() {
+      const candidates = [
+        "audio/webm;codecs=opus",
+        "audio/webm",
+        "audio/mp4",
+        "audio/ogg;codecs=opus",
+      ];
+
+      return (
+        candidates.find((type) => MediaRecorder.isTypeSupported(type)) ||
+        ""
+      );
+    },
+
+    async start() {
+      try {
+        this.stream = await navigator.mediaDevices.getUserMedia({
+          audio: { echoCancellation: true, noiseSuppression: true, channelCount: 1 },
+        });
+      } catch (error) {
+        this.notify(
+          error && error.name === "NotAllowedError"
+            ? "L'accès au micro a été refusé. Autorisez-le dans votre navigateur pour dicter un message."
+            : "Aucun micro n'est disponible sur cet appareil."
+        );
+        return;
+      }
+
+      // 24 kbit/s suffit à la voix (Whisper ramène l'audio à 16 kHz) :
+      // fichier 5 fois plus léger qu'avec les 128 kbit/s par défaut.
+      const options = { audioBitsPerSecond: 24000 };
+      const mimeType = this.pickMimeType();
+      if (mimeType) options.mimeType = mimeType;
+      this.chunks = [];
+      this.recorder = new MediaRecorder(this.stream, options);
+      this.recorder.addEventListener("dataavailable", (event) => {
+        if (event.data && event.data.size) this.chunks.push(event.data);
+      });
+      this.recorder.addEventListener("stop", () => this.upload());
+      this.recorder.start();
+
+      this.startedAt = Date.now();
+      this.tick();
+      this.timer = window.setInterval(() => this.tick(), 250);
+      this.setState("recording");
+    },
+
+    tick() {
+      const seconds = Math.floor((Date.now() - this.startedAt) / 1000);
+      $("#chat-voice-timer").textContent =
+        Math.floor(seconds / 60) + ":" + String(seconds % 60).padStart(2, "0");
+
+      if (seconds >= this.MAX_SECONDS) this.stop();
+    },
+
+    stop() {
+      window.clearInterval(this.timer);
+
+      if (this.recorder && this.recorder.state !== "inactive") {
+        this.recorder.stop();
+      }
+
+      if (this.stream) {
+        this.stream.getTracks().forEach((track) => track.stop());
+      }
+    },
+
+    async upload() {
+      const type = (this.recorder && this.recorder.mimeType) || "audio/webm";
+      const blob = new Blob(this.chunks, { type });
+      this.chunks = [];
+
+      if (Date.now() - this.startedAt < 700 || blob.size < 500) {
+        this.setState("idle");
+        this.notify("Message trop court : maintenez l'enregistrement le temps de parler.");
+        return;
+      }
+
+      this.setState("transcribing");
+
+      const form = new FormData();
+      form.append(
+        "audio",
+        blob,
+        "message." + (type.includes("mp4") ? "m4a" : type.includes("ogg") ? "ogg" : "webm")
+      );
+
+      try {
+        const data = await apiRequest("/ask/transcribe", {
+          method: "POST",
+          body: form,
+        });
+        const text = ((data && data.text) || "").trim();
+
+        if (!text) {
+          this.notify("Je n'ai rien entendu. Rapprochez-vous du micro et réessayez.");
+        } else {
+          const current = Chat.input.value.trim();
+          Chat.input.value = current ? current + " " + text : text;
+        }
+      } catch (error) {
+        this.notify(error.message);
+      } finally {
+        this.setState("idle");
+        Chat.focus();
+      }
+    },
+
+    notify(message) {
+      Chat.appendAssistant({ answer: message, status: "error" });
+    },
+  };
 
   const Admin = {
     tab: "dashboard",
@@ -2150,16 +2750,21 @@
 
         Charts.line(
           $("#chart-timeseries"),
-          data.timeseries || []
+          data.timeseries || [],
+          {
+            key: "unhappy",
+            label: "Dont mécontents",
+            tooltip: "mécontent(s)",
+            color: MOOD.negatif.color,
+          }
         );
 
-        Charts.donut(
+        Charts.bars(
           $("#chart-domains"),
           (data.domains || []).map((item) => ({
             label: domainLabel(item.domain),
             count: item.count,
-          })),
-          { label: "Répartition par domaines" }
+          }))
         );
 
         Charts.bars(
@@ -2182,6 +2787,7 @@
           }
         );
 
+        this.renderMood(data);
         this.renderRecent(data.recent || []);
         this.loadInsights(days);
       } catch (error) {
@@ -2273,27 +2879,41 @@
         ],
         [
           "avg_time_ms",
-          "Temps moyen réponse",
+          "Temps moyen de réponse",
           (v) => formatDuration(v),
+          true,
         ],
-        ["clarifications", "Classification IA", (v) => v],
-        ["low_confidence", "Faites sans humains", (v) => v],
+        ["clarifications", "Clarifications demandées", (v) => v],
+        [
+          "low_confidence",
+          "Réponses à faible confiance",
+          (v) => v,
+          true,
+        ],
       ];
+      const days = $("#dashboard-period").value;
 
       $("#kpis").innerHTML = definitions
         .map((definition) => {
           const key = definition[0];
           const entry = kpis[key] || { value: 0, change: null };
           const change = entry.change;
+          // Pour ces indicateurs, une hausse est une mauvaise nouvelle.
+          const lowerIsBetter = definition[3] === true;
 
           let changeClass = "flat";
           let changeText = "—";
 
           if (change !== null && change !== undefined) {
+            const better = lowerIsBetter ? change < 0 : change > 0;
             changeClass =
-              change > 0 ? "up" : change < 0 ? "down" : "flat";
+              change === 0 ? "flat" : better ? "up" : "down";
             changeText =
-              (change > 0 ? "+" : "") + change + " %";
+              (change > 0 ? "+" : "") +
+              change +
+              ' % <span class="kpi__ref">vs ' +
+              days +
+              " jours précédents</span>";
           }
 
           return (
@@ -2314,12 +2934,102 @@
         .join("");
     },
 
+    renderMood(data) {
+      const keys = ["negatif", "neutre", "positif"];
+      const counts = data.sentiment || {};
+      const total = (c) => keys.reduce((sum, key) => sum + (c[key] || 0), 0);
+      const share = (c) =>
+        total(c) ? Math.round(((c.negatif || 0) / total(c)) * 100) : null;
+      const current = share(counts);
+      const before = share(data.sentiment_previous || {});
+      const sum = total(counts);
+      const change = $("#mood-change");
+
+      $("#mood-share").textContent = current === null ? "—" : current + " %";
+
+      if (current === null || before === null) {
+        change.className = "kpi__change kpi__change--flat";
+        change.textContent =
+          current === null
+            ? "Aucun message analysé sur la période"
+            : "Aucun message sur la période précédente";
+      } else {
+        const diff = current - before;
+        // Moins de mécontents est une bonne nouvelle.
+        change.className =
+          "kpi__change kpi__change--" +
+          (diff === 0 ? "flat" : diff < 0 ? "up" : "down");
+        change.innerHTML =
+          (diff > 0 ? "+" : "") +
+          diff +
+          ' pts <span class="kpi__ref">vs ' +
+          $("#dashboard-period").value +
+          " jours précédents</span>";
+      }
+
+      $("#mood-bar").innerHTML = keys
+        .filter((key) => counts[key])
+        .map(
+          (key) =>
+            '<span style="flex-grow:' +
+            counts[key] +
+            ";background:" +
+            MOOD[key].color +
+            '" title="' +
+            MOOD[key].label +
+            " : " +
+            counts[key] +
+            '"></span>'
+        )
+        .join("");
+
+      $("#mood-legend").innerHTML = keys
+        .map(
+          (key) =>
+            '<li><span class="legend__swatch" style="background:' +
+            MOOD[key].color +
+            '"></span>' +
+            MOOD[key].label +
+            "<strong>" +
+            (counts[key] || 0) +
+            (sum
+              ? " · " + Math.round(((counts[key] || 0) / sum) * 100) + " %"
+              : "") +
+            "</strong></li>"
+        )
+        .join("");
+
+      const feedback = data.feedback || {};
+      $("#satisfaction-line").innerHTML = feedback.total
+        ? feedback.satisfaction +
+          ' % <span class="muted">(' +
+          feedback.total +
+          " avis)</span>"
+        : '<span class="muted">Aucun avis</span>';
+
+      const quotes = data.unhappy || [];
+      $("#mood-quotes").innerHTML = quotes.length
+        ? quotes
+            .map(
+              (quote) =>
+                '<li><p dir="auto">' +
+                escapeHtml(quote.question) +
+                "</p><small>" +
+                escapeHtml(domainLabel(quote.domain)) +
+                ' · <span class="nowrap">' +
+                formatDate(quote.created_at, true) +
+                "</span></small></li>"
+            )
+            .join("")
+        : '<li class="quotes__empty">Aucun message mécontent sur la période.</li>';
+    },
+
     renderRecent(rows) {
       const body = $("#recent-table tbody");
 
       if (!rows.length) {
         body.innerHTML =
-          '<tr><td colspan="6" class="table__empty">Aucun échange enregistré pour le moment.</td></tr>';
+          '<tr><td colspan="7" class="table__empty">Aucun échange enregistré pour le moment.</td></tr>';
         return;
       }
 
@@ -2333,8 +3043,10 @@
             '</td><td class="mono">' +
             escapeHtml(row.intent) +
             "</td><td>" +
+            moodTag(row.sentiment) +
+            '</td><td class="num">' +
             Number(row.confidence).toFixed(2) +
-            "</td><td>" +
+            '</td><td class="num">' +
             formatDuration(row.time_ms) +
             "</td><td>" +
             formatDate(row.created_at, true) +
@@ -2355,7 +3067,7 @@
 
         if (!rows.length) {
           body.innerHTML =
-            '<tr><td colspan="6" class="table__empty">Aucun échange enregistré.</td></tr>';
+            '<tr><td colspan="7" class="table__empty">Aucun échange enregistré.</td></tr>';
           return;
         }
 
@@ -2369,6 +3081,8 @@
               '</td><td class="mono">' +
               escapeHtml(row.intent) +
               "</td><td>" +
+              moodTag(row.sentiment) +
+              '</td><td class="num">' +
               Number(row.confidence).toFixed(2) +
               '</td><td class="mono">' +
               escapeHtml(row.status) +
@@ -2810,7 +3524,10 @@
   /* ------------------------------ Démarrage -------------------------- */
 
   function init() {
+    Consent.init();
+    Speech.init();
     Chat.init();
+    Voice.init();
     Complaints.init();
     Admin.init();
     Journey.init();
@@ -2830,28 +3547,33 @@
         const format = (value) =>
           Number(value || 0).toLocaleString("fr-FR");
 
-        $("#figure-complaints").textContent = format(
-          data.complaints
+        countUp(
+          $("#figure-complaints"),
+          data.complaints_treated,
+          format
         );
-        $("#figure-conversations").textContent = format(
-          data.conversations
+        countUp(
+          $("#figure-conversations"),
+          data.conversations,
+          format
         );
-        $("#figure-sources").textContent =
-          (data.sourced_rate || 0) + " %";
+        countUp(
+          $("#figure-sources"),
+          data.sourced_rate,
+          (value) => value + " %"
+        );
       })
       .catch(() => {});
 
     apiRequest("/health")
       .then((data) => {
         $("#api-status").textContent = data.generation_enabled
-          ? "API v" + data.version + " — génération Gemini active"
-          : "API v" +
-            data.version +
-            " — mode documentaire (sans génération)";
+          ? "Assistant disponible"
+          : "Assistant disponible, réponses tirées des documents";
       })
       .catch(() => {
         $("#api-status").textContent =
-          "API NARSA injoignable — démarrez le serveur.";
+          "Service momentanément indisponible";
       });
   }
 

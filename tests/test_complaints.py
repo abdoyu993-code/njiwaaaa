@@ -23,6 +23,7 @@ def build_payload(**overrides: Any) -> dict[str, Any]:
             "Ma demande de duplicata de permis est "
             "sans réponse depuis deux mois."
         ),
+        "consent": True,
     }
     payload.update(overrides)
 

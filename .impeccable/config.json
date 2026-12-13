@@ -1,0 +1,17 @@
+{
+  "detector": {
+    "ignoreRules": [],
+    "ignoreFiles": [],
+    "ignoreValues": [
+      {
+        "rule": "pulsing-dot",
+        "value": "*",
+        "files": [
+          "frontend/web/index.html"
+        ],
+        "createdAt": "2026-12-12T20:29:51.228Z",
+        "reason": "agent decision: the only pulsing dot is the chat typing indicator, shown only while an answer request is pending, so it is genuinely live"
+      }
+    ]
+  }
+}

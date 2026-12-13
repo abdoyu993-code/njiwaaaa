@@ -174,7 +174,7 @@ def display_metadata(
 
         with col2:
             st.metric(
-                "Tentatives Gemini",
+                "Tentatives de génération",
                 attempts,
             )
 
@@ -198,7 +198,7 @@ def display_metadata(
 
         if finish_reason:
             st.write(
-                f"**Fin Gemini :** `{finish_reason}`"
+                f"**Fin de génération :** `{finish_reason}`"
             )
 
         sources = sources_for_display(
@@ -294,7 +294,7 @@ st.title("🚗 Assistant intelligent NARSA")
 
 st.caption(
     "Assistant basé sur la classification d’intentions, "
-    "le RAG et Gemini."
+    "le RAG et Groq."
 )
 
 

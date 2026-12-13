@@ -77,6 +77,7 @@ def create_test_complaint(
             "category": "autre",
             "subject": "Test réponse agent",
             "message": "Ceci est une réclamation de test.",
+            "consent": True,
         },
     )
 

@@ -4,7 +4,7 @@ Plateforme numérique de services de la NARSA (Maroc) :
 
 - **Assistant intelligent** : classification d'intentions locale, recherche
   documentaire RAG sur les documents officiels, réponse extractive ou générée
-  par Gemini ;
+  par un modèle hébergé chez Groq ;
 - **Réclamations** : dépôt en ligne avec référence de suivi, consultation de
   l'avancement par le citoyen ;
 - **Espace administration** : authentification agent, traitement des
@@ -21,9 +21,10 @@ Plateforme numérique de services de la NARSA (Maroc) :
 | **Confiance en clair** | Assistant | « Réponse fortement étayée » / « Sources partielles » / « Informations insuffisantes » au lieu d'un score brut. |
 | Assistant RAG | `/#/assistant` | Répond à partir des documents officiels, sans invention. |
 | **Multilingue** | Assistant | Comprend le français, l'arabe, la darija en alphabet arabe et l'arabizi ; répond dans la langue du citoyen en préservant URLs, noms de formulaires et organismes. |
+| **Lecture à voix haute** | Assistant | Réponses lues en français ou en arabe par une voix Piper calculée sur le serveur : même voix sur tous les appareils, sans service extérieur. |
 | **Feedback 👍/👎** | Assistant | L'avis est rattaché à l'interaction journalisée et alimente le Dashboard IA. |
 | **Cache documentaire** | API | Une question déjà traitée est resservie instantanément, invalidée dès qu'un document change. |
-| **Repli de modèle** | Génération | En cas de quota Gemini épuisé, bascule automatique sur un modèle de repli, puis réponse documentaire immédiate. |
+| **Repli de modèle** | Génération | En cas de limite Groq atteinte, bascule automatique sur un modèle de repli, puis réponse documentaire immédiate. |
 | Questions liées | Assistant | Propose après chaque réponse des questions proches réellement traitées, issues du corpus d'entraînement. |
 | Rattrapage de faible confiance | Assistant | Tente une recherche documentaire directe quand le classifieur hésite, avec un seuil relevé. |
 | Pré-diagnostic de réclamation | `/#/reclamation` | Détecte la catégorie, estime la priorité et affiche la réponse officielle si le sujet est déjà documenté (évite un dépôt inutile). |
@@ -42,14 +43,17 @@ python3 -m venv .venv
 
 # 2. Configuration
 cp .env.example .env
-# renseignez GEMINI_API_KEY si vous voulez la génération
+# renseignez GROQ_API_KEY si vous voulez la génération
 # (sans clé, l'assistant répond en mode documentaire)
 
 # 3. Index documentaire (uniquement au premier lancement
 #    ou après modification des Markdown — opération destructive)
 .venv/bin/python -m backend.app.rag.ingest_documents
 
-# 4. Lancement
+# 4. Voix de la lecture à voix haute (environ 60 Mo chacune)
+.venv/bin/python -m piper_tts.download_voices fr_FR-siwis-medium ar_JO-kareem-medium --download-dir backend/models/voices
+
+# 5. Lancement
 .venv/bin/python -m uvicorn backend.app.main:app --reload
 ```
 
@@ -73,6 +77,7 @@ Identifiants d'administration par défaut : `agent` / `narsa2026`
 | Méthode | Route | Rôle |
 |---|---|---|
 | POST | `/ask` | Question à l'assistant (RAG + génération, multilingue). |
+| POST | `/ask/speech` | Extrait de réponse lu à voix haute (WAV, français ou arabe). |
 | POST | `/feedback` | Avis du citoyen sur une réponse (👍/👎). |
 | POST | `/classify` | Classification d'intention seule. |
 | POST | `/route` | Classification + décision théorique. |
@@ -103,8 +108,9 @@ Identifiants d'administration par défaut : `agent` / `narsa2026`
 
 | Variable | Défaut | Rôle |
 |---|---|---|
-| `GEMINI_API_KEY` | *(vide)* | Active la génération. Sans clé, l'assistant reste utilisable en mode documentaire. |
-| `GEMINI_MODEL` | `gemini-3.5-flash` | Modèle de génération. |
+| `GROQ_API_KEY` | *(vide)* | Active la génération et la transcription vocale. Sans clé, l'assistant reste utilisable en mode documentaire. |
+| `GROQ_MODEL` | `openai/gpt-oss-120b` | Modèle de génération. |
+| `GROQ_TRANSCRIPTION_MODEL` | `whisper-large-v3` | Transcription des messages vocaux. |
 | `DATABASE_URL` | `sqlite:///backend/data/narsa.db` | Base des réclamations et des statistiques. |
 | `ADMIN_USERNAME` / `ADMIN_PASSWORD` | `agent` / `narsa2026` | Compte agent. |
 | `ADMIN_SECRET` | `narsa-secret-local` | Clé de signature des jetons — **à changer**. |
@@ -113,8 +119,8 @@ Identifiants d'administration par défaut : `agent` / `narsa2026`
 | `SERVE_FRONTEND` | `true` | Sert `frontend/web` depuis l'API. |
 | `LOG_CONVERSATIONS` | `true` | Journalise les échanges pour le dashboard. |
 | `PRELOAD_MODELS` | `true` | Charge les modèles au démarrage (première question plus rapide). |
-| `GEMINI_FALLBACK_MODELS` | `gemini-3.5-flash-lite,gemini-2.5-flash` | Modèles essayés quand le quota du principal est épuisé. |
-| `GEMINI_QUOTA_COOLDOWN_SECONDS` | `900` | Durée de mise au repos d'un modèle après un 429. |
+| `GROQ_FALLBACK_MODELS` | `openai/gpt-oss-20b` | Modèles essayés quand la limite du principal est atteinte. |
+| `QUOTA_COOLDOWN_SECONDS` | `60` | Repos d'un modèle après un 429 quand Groq n'annonce pas de délai (`retry-after`). |
 | `ANSWER_CACHE_ENABLED` | `true` | Cache des réponses documentaires. |
 | `EMAIL_ENABLED` | `true` | Notifications email (console si `SMTP_HOST` est vide). |
 | `SMTP_HOST` / `SMTP_PORT` | *(vide)* / `587` | Serveur d'envoi des notifications. |
@@ -173,6 +179,32 @@ Un envoi n'est réussi que si le statut retourné est `sent`. Les statuts
 `console` (aucun `SMTP_HOST`), `disabled` (`EMAIL_ENABLED=false`) et `failed`
 signifient qu'**aucun email n'est parti**.
 
+## Sauvegarde et restauration
+
+Une archive `backups/narsa-AAAAMMJJ-HHMMSS-mmm.zip` contient la base SQLite
+(copiée à chaud), les documents, les formulaires, l'index ChromaDB et les
+modèles. Les `BACKUP_KEEP` archives les plus récentes sont conservées.
+
+```bash
+.venv/bin/python -m backend.app.database.backup create
+.venv/bin/python -m backend.app.database.backup list
+# Serveur arrêté : une sauvegarde de sécurité est prise avant d'écraser les données.
+.venv/bin/python -m backend.app.database.backup restore backups/narsa-....zip --yes
+```
+
+Sauvegarde quotidienne à 2 h :
+
+```bash
+# Linux (crontab -e)
+0 2 * * * cd /chemin/du/projet && .venv/bin/python -m backend.app.database.backup create
+
+# Windows
+schtasks /Create /SC DAILY /ST 02:00 /TN "NARSA sauvegarde" /TR "cmd /c cd /d C:\chemin\du\projet && .venv\Scripts\python.exe -m backend.app.database.backup create"
+```
+
+Les archives contiennent des données personnelles : copiez-les sur un support
+protégé situé au Maroc.
+
 ## Tests
 
 ```bash
@@ -189,7 +221,7 @@ backend/app/
   core/         configuration et sécurité (jetons agents)
   database/     modèles SQLAlchemy et session
   decision/     routage conceptuel d'une intention
-  rag/          ingestion ChromaDB, retriever, RAG, génération Gemini
+  rag/          ingestion ChromaDB, retriever, RAG, génération Groq
   routes/       endpoints FastAPI
   schemas/      contrats Pydantic
 frontend/web/   interface web servie par l'API (HTML/CSS/JS)

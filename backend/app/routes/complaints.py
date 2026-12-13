@@ -16,6 +16,7 @@ from backend.app.complaints.service import (
 from backend.app.complaints.triage import (
     analyze_complaint_text,
 )
+from backend.app.core.rate_limit import rate_limit
 from backend.app.database.session import get_session
 from backend.app.notifications.email import (
     notify_complaint_created,
@@ -125,6 +126,7 @@ def analyze_text(
 @router.post(
     "/analyze",
     response_model=ComplaintAnalysisResponse,
+    dependencies=[Depends(rate_limit("complaint-analyze", 30, 60))],
 )
 def analyze_complaint(
     payload: ComplaintAnalysisRequest,
@@ -152,6 +154,8 @@ def analyze_complaint(
     "",
     response_model=ComplaintCreatedResponse,
     status_code=201,
+    # Évite le dépôt massif de réclamations (spam).
+    dependencies=[Depends(rate_limit("complaint-submit", 10, 600))],
 )
 def submit_complaint(
     payload: ComplaintCreateRequest,
@@ -200,6 +204,8 @@ def submit_complaint(
 
 @router.post(
     "/track",
+    # Empêche de deviner des couples référence / email.
+    dependencies=[Depends(rate_limit("complaint-track", 20, 300))],
     response_model=ComplaintResponse,
 )
 def track_complaint(

@@ -5,27 +5,41 @@ import unicodedata
 from time import perf_counter
 from typing import Any
 
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter, Depends, File, HTTPException, Response, UploadFile
+from starlette.concurrency import run_in_threadpool
 
+from backend.app.ai.speech import SpeechUnavailable, synthesize
+from backend.app.ai.transcription import (
+    ALLOWED_AUDIO_TYPES,
+    MAX_AUDIO_BYTES,
+    TranscriptionUnavailable,
+    base_mime_type,
+    transcribe_audio,
+)
 from backend.app.ai.language import (
     detect_language,
     to_search_query,
 )
+from backend.app.ai.privacy import is_privacy_question, privacy_answer
+from backend.app.ai.sentiment import analyze_sentiment, empathy_sentence
 from backend.app.ai.suggestions import related_questions
 from backend.app.analytics.service import (
     log_conversation,
 )
 from backend.app.core.config import settings
+from backend.app.core.rate_limit import rate_limit
 from backend.app.database.session import (
     SessionLocal,
     ensure_database,
 )
+from backend.app.rag.agent import agent_answer
 from backend.app.rag.generation_service import (
     generate_answer,
 )
 from backend.app.schemas.ask import (
     AskRequest,
     AskResponse,
+    SpeechRequest,
 )
 
 
@@ -217,19 +231,19 @@ FORM_FOLLOWUP_MARKERS = (
 SIMPLE_MESSAGE_RESPONSES: dict[str, tuple[str, str]] = {
     "bonjour": (
         "salutation",
-        "Bonjour 👋 Comment puis-je vous aider concernant les services de la NARSA ?",
+        "Bonjour. Comment puis-je vous aider concernant les services de la NARSA ?",
     ),
     "bonsoir": (
         "salutation",
-        "Bonsoir 👋 Comment puis-je vous aider concernant les services de la NARSA ?",
+        "Bonsoir. Comment puis-je vous aider concernant les services de la NARSA ?",
     ),
     "salut": (
         "salutation",
-        "Salut 👋 Comment puis-je vous aider concernant les services de la NARSA ?",
+        "Salut. Comment puis-je vous aider concernant les services de la NARSA ?",
     ),
     "salam": (
         "salutation",
-        "Salam 👋 Comment puis-je vous aider concernant les services de la NARSA ?",
+        "Salam. Comment puis-je vous aider concernant les services de la NARSA ?",
     ),
     "merci": (
         "remerciement",
@@ -237,7 +251,7 @@ SIMPLE_MESSAGE_RESPONSES: dict[str, tuple[str, str]] = {
     ),
     "au revoir": (
         "au_revoir",
-        "Au revoir 👋",
+        "Au revoir",
     ),
 }
 
@@ -332,25 +346,25 @@ GOODBYE_MARKERS = (
 CONVERSATION_ANSWERS: dict[str, dict[str, str]] = {
     "salutation": {
         "fr": (
-            "Bonjour 👋 Je suis l’assistant de la NARSA. "
+            "Bonjour. Je suis l’assistant de la NARSA. "
             "Comment puis-je vous aider ? Vous pouvez me "
             "poser une question sur le permis, la carte "
             "grise, la visite technique, les infractions "
             "ou la prévention routière."
         ),
         "ar": (
-            "السلام عليكم 👋 أنا المساعد الذكي للوكالة الوطنية "
+            "السلام عليكم، أنا المساعد الذكي للوكالة الوطنية "
             "للسلامة الطرقية. كيف يمكنني مساعدتك؟ يمكنك أن "
             "تسألني عن رخصة السياقة، البطاقة الرمادية، الفحص "
             "التقني، المخالفات أو السلامة الطرقية."
         ),
         "darija": (
-            "السلام 👋 أنا المساعد الذكي ديال NARSA. كيفاش "
+            "السلام، أنا المساعد الذكي ديال NARSA. كيفاش "
             "نقدر نعاونك؟ تقدر تسولني على رخصة السياقة، "
             "البطاقة الرمادية، الفحص التقني ولا المخالفات."
         ),
         "arabizi": (
-            "Salam 👋 Ana l'assistant dyal NARSA. Kifach "
+            "Salam. Ana l'assistant dyal NARSA. Kifach "
             "n3awnek ? Tqder tsewelni 3la permis, carte "
             "grise, visite technique wla les amendes."
         ),
@@ -374,10 +388,10 @@ CONVERSATION_ANSWERS: dict[str, dict[str, str]] = {
         ),
     },
     "au_revoir": {
-        "fr": "Au revoir 👋 Bonne route et prudence.",
-        "ar": "إلى اللقاء 👋 طريق آمنة وكن حذرا.",
-        "darija": "بسلامة 👋 طريق آمنة وردّ بالك.",
-        "arabizi": "Bslama 👋 Triq salama w rd balek.",
+        "fr": "Au revoir. Bonne route et prudence.",
+        "ar": "إلى اللقاء، طريق آمنة وكن حذرا.",
+        "darija": "بسلامة، طريق آمنة وردّ بالك.",
+        "arabizi": "Bslama. Triq salama w rd balek.",
     },
 }
 
@@ -412,6 +426,9 @@ def detect_simple_message(
     """
     normalized = normalize_text(question)
     language = detect_language(question)
+
+    if is_privacy_question(question):
+        return ("donnees_personnelles", privacy_answer(language))
 
     exact_match = SIMPLE_MESSAGE_RESPONSES.get(normalized)
 
@@ -787,6 +804,10 @@ def log_interaction(
                 language=str(
                     response.metadata.get("language", "fr")
                 ),
+                sentiment=(
+                    response.metadata.get("sentiment") or {}
+                ).get("label"),
+                consent=request.consent,
             )
 
     except Exception as error:  # pragma: no cover
@@ -801,11 +822,26 @@ def log_interaction(
 @router.post(
     "",
     response_model=AskResponse,
+    # Protège le quota Groq et le CPU des abus.
+    dependencies=[Depends(rate_limit("ask", 30, 60))],
 )
 def ask_question(
     request: AskRequest,
 ) -> AskResponse:
     response = build_ask_response(request)
+
+    # Ressenti analysé localement : un usager mécontent reçoit une
+    # phrase d'empathie, et l'interface lui propose un conseiller.
+    sentiment = analyze_sentiment(request.question)
+    response.metadata["sentiment"] = sentiment
+
+    if sentiment["label"] == "negatif":
+        language = response.metadata.get("language") or detect_language(
+            request.question
+        )
+        response.answer = (
+            empathy_sentence(str(language)) + "\n\n" + response.answer
+        )
 
     interaction_id = log_interaction(
         request=request,
@@ -816,6 +852,67 @@ def ask_question(
         response.metadata["interaction_id"] = interaction_id
 
     return response
+
+
+@router.post(
+    "/transcribe",
+    # Chaque appel consomme du quota Groq.
+    dependencies=[Depends(rate_limit("transcribe", 20, 60))],
+)
+async def transcribe_voice(
+    audio: UploadFile = File(...),
+) -> dict[str, str]:
+    """Transforme un message vocal en texte, à relire avant envoi."""
+    mime_type = base_mime_type(audio.content_type)
+
+    if mime_type not in ALLOWED_AUDIO_TYPES:
+        raise HTTPException(
+            status_code=415,
+            detail="Format audio non pris en charge.",
+        )
+
+    # Lecture bornée : un fichier trop gros n'est jamais chargé
+    # entièrement en mémoire.
+    data = await audio.read(MAX_AUDIO_BYTES + 1)
+
+    if len(data) > MAX_AUDIO_BYTES:
+        raise HTTPException(
+            status_code=413,
+            detail="Message vocal trop long (3 minutes au maximum).",
+        )
+
+    if len(data) < 500:
+        raise HTTPException(
+            status_code=400,
+            detail="Message vocal vide.",
+        )
+
+    try:
+        text = await run_in_threadpool(
+            transcribe_audio,
+            data=data,
+            mime_type=mime_type,
+        )
+    except TranscriptionUnavailable as error:
+        raise HTTPException(status_code=503, detail=str(error)) from error
+
+    return {"text": text}
+
+
+@router.post(
+    "/speech",
+    # Calcul sur le CPU du serveur ; une réponse fait un appel par
+    # groupe de phrases.
+    dependencies=[Depends(rate_limit("speech", 120, 60))],
+)
+def speak_answer(request: SpeechRequest) -> Response:
+    """Lit un extrait de réponse à voix haute (WAV)."""
+    try:
+        audio = synthesize(request.text, request.language)
+    except SpeechUnavailable as error:
+        raise HTTPException(status_code=503, detail=str(error)) from error
+
+    return Response(content=audio, media_type="audio/wav")
 
 
 def build_ask_response(
@@ -1043,7 +1140,15 @@ def build_ask_response(
             language=language,
         )
 
-        result = generate_answer(
+        # L'agent se replie de lui-même sur le pipeline classique
+        # si Groq est indisponible.
+        answer_fn = (
+            agent_answer
+            if settings.agentic_rag
+            else generate_answer
+        )
+
+        result = answer_fn(
             question=effective_question,
             top_k=request.top_k,
             language=language,
@@ -1166,6 +1271,9 @@ def build_ask_response(
                 ),
             },
         }
+
+        if result.get("agent"):
+            response_data["metadata"]["agent"] = result["agent"]
 
         if result.get("generation_error"):
             response_data["metadata"][

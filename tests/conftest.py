@@ -41,3 +41,12 @@ os.environ.setdefault(
     "ADMIN_SECRET",
     "secret-de-test",
 )
+# Les tests utilisent les identifiants de démonstration et
+# enchaînent de nombreuses requêtes depuis la même IP.
+os.environ.setdefault("ALLOW_INSECURE_DEFAULTS", "true")
+os.environ.setdefault("RATE_LIMIT_ENABLED", "false")
+# L'agent appellerait le vrai Groq : la suite teste le
+# pipeline classique, l'agent a ses tests dédiés (faux client).
+os.environ.setdefault("AGENTIC_RAG", "false")
+# Aucun test ne doit consommer le quota Groq de la clé du `.env`.
+os.environ["GROQ_API_KEY"] = ""

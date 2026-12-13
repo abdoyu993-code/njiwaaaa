@@ -47,6 +47,9 @@ class DashboardResponse(BaseModel):
             "l'assistant."
         ),
     )
+    sentiment: dict[str, int] = Field(default_factory=dict)
+    sentiment_previous: dict[str, int] = Field(default_factory=dict)
+    unhappy: list[dict[str, Any]] = Field(default_factory=list)
 
 
 class EmailTestRequest(BaseModel):

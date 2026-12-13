@@ -1,0 +1,43 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 320 240" width="320" height="240" role="img" aria-labelledby="t">
+  <title id="t">Assistance NARSA</title>
+  <defs>
+    <linearGradient id="cup" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#5a72c9"/>
+      <stop offset="1" stop-color="#34489a"/>
+    </linearGradient>
+    <linearGradient id="yel" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#ffd668"/>
+      <stop offset="1" stop-color="#e2a91a"/>
+    </linearGradient>
+    <filter id="sh" x="-50%" y="-50%" width="200%" height="220%">
+      <feDropShadow dx="0" dy="10" stdDeviation="10" flood-color="#1f2a5c" flood-opacity=".16"/>
+    </filter>
+  </defs>
+
+  <ellipse cx="160" cy="222" rx="104" ry="11" fill="#4057aa" opacity=".08"/>
+  <circle cx="160" cy="116" r="98" fill="#eff6fd"/>
+
+  <!-- Casque -->
+  <g filter="url(#sh)">
+    <path d="M92 132v-14a68 68 0 0 1 136 0v14" fill="none" stroke="#1f2a5c" stroke-width="12" stroke-linecap="round"/>
+    <rect x="74" y="112" width="40" height="64" rx="18" fill="url(#cup)"/>
+    <rect x="206" y="112" width="40" height="64" rx="18" fill="url(#cup)"/>
+    <rect x="84" y="124" width="10" height="40" rx="5" fill="#8fa7de" opacity=".6"/>
+    <path d="M226 170c0 22-16 34-46 34h-8" fill="none" stroke="#1f2a5c" stroke-width="7" stroke-linecap="round"/>
+    <rect x="150" y="196" width="26" height="16" rx="8" fill="#1f2a5c"/>
+  </g>
+
+  <!-- Bulle de l'agent -->
+  <g filter="url(#sh)">
+    <path d="M30 46a18 18 0 0 1 18-18h70a18 18 0 0 1 18 18v20a18 18 0 0 1-18 18H62l-16 14v-14a18 18 0 0 1-16-18Z" fill="#fff"/>
+    <circle cx="62" cy="56" r="6" fill="#4057aa"/>
+    <circle cx="83" cy="56" r="6" fill="#4057aa" opacity=".6"/>
+    <circle cx="104" cy="56" r="6" fill="#4057aa" opacity=".3"/>
+  </g>
+
+  <!-- Bulle du citoyen -->
+  <g filter="url(#sh)">
+    <path d="M196 22a18 18 0 0 1 18-18h68a18 18 0 0 1 18 18v26a18 18 0 0 1-18 18h-10v16l-18-16h-40a18 18 0 0 1-18-18Z" fill="url(#yel)"/>
+    <text x="248" y="49" text-anchor="middle" font-family="Outfit, 'Segoe UI', Arial, sans-serif" font-size="30" font-weight="700" fill="#3a2c00">?</text>
+  </g>
+</svg>

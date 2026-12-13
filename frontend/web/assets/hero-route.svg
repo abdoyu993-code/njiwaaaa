@@ -1,0 +1,120 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 800 560" width="800" height="560" preserveAspectRatio="xMidYMid slice" role="img" aria-labelledby="t">
+  <title id="t">Route marocaine sécurisée, aux couleurs de la NARSA</title>
+  <defs>
+    <linearGradient id="sky" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#cfe0fb"/>
+      <stop offset=".62" stop-color="#eef5fe"/>
+      <stop offset="1" stop-color="#f8fafe"/>
+    </linearGradient>
+    <radialGradient id="sun" cx=".5" cy=".5" r=".5">
+      <stop offset="0" stop-color="#ffe39a"/>
+      <stop offset=".55" stop-color="#efba25" stop-opacity=".35"/>
+      <stop offset="1" stop-color="#efba25" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="hillFar" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#b8cbef"/>
+      <stop offset="1" stop-color="#dbe6f8"/>
+    </linearGradient>
+    <linearGradient id="hillNear" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#8fa7de"/>
+      <stop offset="1" stop-color="#c3d3f1"/>
+    </linearGradient>
+    <linearGradient id="road" x1="0" y1="1" x2="1" y2="0">
+      <stop offset="0" stop-color="#1f2a5c"/>
+      <stop offset=".7" stop-color="#2e3f86"/>
+      <stop offset="1" stop-color="#4057aa"/>
+    </linearGradient>
+    <linearGradient id="band" x1="0" y1="1" x2="1" y2="0">
+      <stop offset="0" stop-color="#dba515"/>
+      <stop offset="1" stop-color="#ffd668"/>
+    </linearGradient>
+    <linearGradient id="car" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#5a72c9"/>
+      <stop offset="1" stop-color="#34489a"/>
+    </linearGradient>
+    <linearGradient id="glass" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#fff" stop-opacity=".95"/>
+      <stop offset="1" stop-color="#fff" stop-opacity=".72"/>
+    </linearGradient>
+    <filter id="soft" x="-20%" y="-20%" width="140%" height="160%">
+      <feDropShadow dx="0" dy="10" stdDeviation="12" flood-color="#1f2a5c" flood-opacity=".18"/>
+    </filter>
+  </defs>
+
+  <!-- Ciel et soleil -->
+  <rect width="800" height="560" fill="url(#sky)"/>
+  <circle cx="610" cy="150" r="120" fill="url(#sun)" opacity=".6"/>
+  <circle cx="610" cy="150" r="46" fill="#ffd668"/>
+
+  <!-- Nuages -->
+  <g fill="#fff" opacity=".85">
+    <path d="M118 118c0-16 13-29 29-29 11 0 21 6 26 16 4-2 8-3 12-3 15 0 27 12 27 27H118Z"/>
+    <path d="M440 82c0-12 10-22 22-22 8 0 16 5 19 12 3-1 6-2 9-2 11 0 20 9 20 20h-70Z" opacity=".8"/>
+  </g>
+
+  <!-- Collines -->
+  <path d="M0 330c90-46 170-62 260-40s160 20 250-14 190-38 290 4v320H0Z" fill="url(#hillFar)"/>
+  <path d="M0 380c120-36 220-30 330-6s210 12 300-20 120-18 170-4v210H0Z" fill="url(#hillNear)" opacity=".85"/>
+
+  <!-- Sol -->
+  <path d="M0 420c160-22 330-20 520-4 110 9 200 6 280-4v148H0Z" fill="#e9f0fb"/>
+
+  <!-- Palmiers -->
+  <g fill="#2e3f86" opacity=".9">
+    <g transform="translate(92 300)">
+      <path d="M12 0c4 40 4 84-2 128h8c5-44 5-88 0-128Z"/>
+      <path d="M14 2C-6-14-28-12-44 2c18-6 36-4 58 0ZM14 2c18-18 42-18 58-4-20-4-38-2-58 4ZM14 2C4-22-14-34-32-34c16 8 30 20 46 36ZM14 2c8-24 26-36 44-34-16 8-30 20-44 34ZM14 2C-2 6-18 20-24 38 -10 24 2 14 14 2ZM14 2c14 6 28 20 32 38-12-14-22-26-32-38Z"/>
+    </g>
+    <g transform="translate(176 330) scale(.72)">
+      <path d="M12 0c4 40 4 84-2 128h8c5-44 5-88 0-128Z"/>
+      <path d="M14 2C-6-14-28-12-44 2c18-6 36-4 58 0ZM14 2c18-18 42-18 58-4-20-4-38-2-58 4ZM14 2C4-22-14-34-32-34c16 8 30 20 46 36ZM14 2c8-24 26-36 44-34-16 8-30 20-44 34ZM14 2C-2 6-18 20-24 38 -10 24 2 14 14 2ZM14 2c14 6 28 20 32 38-12-14-22-26-32-38Z"/>
+    </g>
+    <g transform="translate(700 350) scale(.6)" opacity=".7">
+      <path d="M12 0c4 40 4 84-2 128h8c5-44 5-88 0-128Z"/>
+      <path d="M14 2C-6-14-28-12-44 2c18-6 36-4 58 0ZM14 2c18-18 42-18 58-4-20-4-38-2-58 4ZM14 2C4-22-14-34-32-34c16 8 30 20 46 36ZM14 2c8-24 26-36 44-34-16 8-30 20-44 34Z"/>
+    </g>
+  </g>
+
+  <!-- Route : la courbe reprend la virgule du logo NARSA -->
+  <path d="M250 560C360 470 470 430 560 380s140-70 200-92l14 10C700 330 640 368 590 404S440 500 400 560Z" fill="url(#band)"/>
+  <path d="M330 560C420 480 520 430 600 384s120-66 176-86l18 8C730 336 676 372 626 410S470 500 470 560Z" fill="url(#road)"/>
+  <path d="M400 560C470 496 556 446 612 404s100-62 166-98" fill="none" stroke="#fff" stroke-width="5" stroke-linecap="round" stroke-dasharray="26 22" opacity=".9"/>
+
+  <!-- Panneau de limitation -->
+  <g transform="translate(286 452)">
+    <rect x="-3" y="0" width="6" height="74" rx="2" fill="#5e6e88"/>
+    <circle cx="0" cy="-6" r="26" fill="#fff" stroke="#f1703e" stroke-width="7"/>
+    <text x="0" y="2" text-anchor="middle" font-family="Outfit, Arial, sans-serif" font-size="23" font-weight="700" fill="#1f252e">60</text>
+  </g>
+
+  <!-- Voiture -->
+  <g transform="translate(520 428) rotate(-30) scale(.82)" filter="url(#soft)">
+    <path d="M0 40c0-10 6-16 16-18l22-4 20-18c6-5 13-8 21-8h42c10 0 18 4 24 11l16 17 22 4c9 2 14 8 14 17v14c0 4-3 7-7 7H7c-4 0-7-3-7-7Z" fill="url(#car)"/>
+    <path d="M66 6h50c6 0 11 2 15 7l12 13H48l11-13c2-4 4-7 7-7Z" fill="#dce8fb" opacity=".9"/>
+    <rect x="94" y="6" width="4" height="20" fill="#34489a"/>
+    <circle cx="42" cy="61" r="15" fill="#1f252e"/>
+    <circle cx="42" cy="61" r="6" fill="#c3d3f1"/>
+    <circle cx="146" cy="61" r="15" fill="#1f252e"/>
+    <circle cx="146" cy="61" r="6" fill="#c3d3f1"/>
+    <rect x="170" y="32" width="12" height="7" rx="3" fill="#ffd668"/>
+  </g>
+
+  <!-- Cartes « services » -->
+  <g filter="url(#soft)">
+    <g transform="translate(70 150)">
+      <rect width="224" height="74" rx="20" fill="url(#glass)"/>
+      <circle cx="37" cy="37" r="20" fill="#4057aa"/>
+      <path d="M28 37l6 6 12-13" fill="none" stroke="#fff" stroke-width="4" stroke-linecap="round" stroke-linejoin="round"/>
+      <text x="68" y="33" font-family="Outfit, 'Segoe UI', Arial, sans-serif" font-size="15" font-weight="600" fill="#1f252e">Permis de conduire</text>
+      <text x="68" y="52" font-family="Outfit, 'Segoe UI', Arial, sans-serif" font-size="12.5" fill="#5e6e88">Démarche validée</text>
+    </g>
+    <g transform="translate(300 214)">
+      <rect width="168" height="66" rx="18" fill="url(#glass)"/>
+      <rect x="16" y="16" width="34" height="34" rx="10" fill="#efba25"/>
+      <rect x="23" y="25" width="20" height="16" rx="3" fill="none" stroke="#3a2c00" stroke-width="2.4"/>
+      <path d="M27 31h12" stroke="#3a2c00" stroke-width="2.4" stroke-linecap="round"/>
+      <text x="62" y="30" font-family="Outfit, 'Segoe UI', Arial, sans-serif" font-size="14.5" font-weight="600" fill="#1f252e">Carte grise</text>
+      <text x="62" y="48" font-family="Outfit, 'Segoe UI', Arial, sans-serif" font-size="12" fill="#5e6e88">Suivi en ligne</text>
+    </g>
+  </g>
+</svg>

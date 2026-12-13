@@ -270,6 +270,10 @@ class ConversationLog(Base):
         String(12),
         default="fr",
     )
+    sentiment: Mapped[str | None] = mapped_column(
+        String(12),
+        default=None,
+    )
     feedback: Mapped[str | None] = mapped_column(
         String(16),
         default=None,

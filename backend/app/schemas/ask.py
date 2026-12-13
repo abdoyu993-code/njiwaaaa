@@ -1,8 +1,10 @@
 from __future__ import annotations
 
-from typing import Any
+from typing import Any, Literal
 
 from pydantic import BaseModel, Field
+
+from backend.app.ai.speech import MAX_SPEECH_CHARS
 
 
 class PreviousConversationContext(BaseModel):
@@ -44,6 +46,25 @@ class AskRequest(BaseModel):
             "utilisé pour les statistiques."
         ),
     )
+
+    consent: bool = Field(
+        default=False,
+        description=(
+            "Accord du citoyen pour conserver le texte de l'échange "
+            "(loi 09-08). Sans accord, seuls les indicateurs restent."
+        ),
+    )
+
+
+class SpeechRequest(BaseModel):
+    text: str = Field(
+        ...,
+        min_length=1,
+        max_length=MAX_SPEECH_CHARS,
+        description="Extrait de réponse à lire à voix haute",
+    )
+
+    language: Literal["fr", "ar"] = "fr"
 
 
 class AskSource(BaseModel):

@@ -21,6 +21,7 @@ from backend.app.complaints.service import (
     update_complaint_status,
 )
 from backend.app.core.config import settings
+from backend.app.core.rate_limit import rate_limit
 from backend.app.core.security import (
     create_admin_token,
     require_admin,
@@ -55,6 +56,21 @@ router = APIRouter(
 )
 
 
+# Caractères qu'Excel / LibreOffice interprètent comme le début
+# d'une formule (injection CSV, OWASP).
+_FORMULA_PREFIXES = ("=", "+", "-", "@", "\t", "\r")
+
+
+def sanitize_csv_cell(value: object) -> str:
+    """Neutralise une cellule qui serait exécutée comme formule."""
+    text = "" if value is None else str(value)
+
+    if text.startswith(_FORMULA_PREFIXES):
+        return "'" + text
+
+    return text
+
+
 def csv_response(
     filename: str,
     header: list[str],
@@ -69,7 +85,10 @@ def csv_response(
     )
 
     writer.writerow(header)
-    writer.writerows(rows)
+    writer.writerows(
+        [sanitize_csv_cell(cell) for cell in row]
+        for row in rows
+    )
 
     # BOM pour que les accents restent lisibles dans Excel.
     content = "﻿" + buffer.getvalue()
@@ -107,6 +126,8 @@ def notification_status(
 @router.post(
     "/login",
     response_model=AdminLoginResponse,
+    # Freine les essais de mots de passe en série.
+    dependencies=[Depends(rate_limit("admin-login", 10, 300))],
 )
 def login(
     payload: AdminLoginRequest,
@@ -267,6 +288,7 @@ def export_conversations(
             f"{row['confidence']:.2f}",
             f"{row['time_ms']:.0f}",
             row["status"],
+            row["sentiment"] or "",
         ]
         for row in build_recent_conversations(
             session=session,
@@ -284,6 +306,7 @@ def export_conversations(
             "Confiance",
             "Temps (ms)",
             "Statut",
+            "Ressenti",
         ],
         rows=rows,
     )

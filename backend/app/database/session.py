@@ -88,6 +88,7 @@ def _apply_light_migrations() -> None:
         },
         "conversation_logs": {
             "language": "VARCHAR(12) DEFAULT 'fr'",
+            "sentiment": "VARCHAR(12)",
             "feedback": "VARCHAR(16)",
             "feedback_at": "DATETIME",
         },

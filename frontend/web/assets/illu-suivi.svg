@@ -1,0 +1,59 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 320 260" width="320" height="260" role="img" aria-labelledby="t">
+  <title id="t">Suivi d'un dossier</title>
+  <defs>
+    <linearGradient id="board" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#fff"/>
+      <stop offset="1" stop-color="#eef3fc"/>
+    </linearGradient>
+    <linearGradient id="lens" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#ffffff" stop-opacity=".9"/>
+      <stop offset="1" stop-color="#cfe0fb" stop-opacity=".55"/>
+    </linearGradient>
+    <filter id="sh" x="-50%" y="-50%" width="200%" height="220%">
+      <feDropShadow dx="0" dy="10" stdDeviation="10" flood-color="#1f2a5c" flood-opacity=".16"/>
+    </filter>
+  </defs>
+
+  <ellipse cx="160" cy="238" rx="118" ry="12" fill="#4057aa" opacity=".08"/>
+  <circle cx="160" cy="124" r="104" fill="#eff6fd"/>
+
+  <!-- Porte-document -->
+  <g filter="url(#sh)">
+    <rect x="92" y="38" width="132" height="176" rx="18" fill="url(#board)" stroke="#dbe5f5" stroke-width="2"/>
+    <rect x="128" y="26" width="60" height="26" rx="10" fill="#4057aa"/>
+    <circle cx="158" cy="33" r="4" fill="#eff6fd"/>
+  </g>
+
+  <!-- Étapes du dossier -->
+  <g font-family="Outfit, 'Segoe UI', Arial, sans-serif">
+    <circle cx="118" cy="82" r="10" fill="#1bb4bf"/>
+    <path d="M113 82l3.5 3.5 6.5-7" fill="none" stroke="#fff" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"/>
+    <rect x="136" y="77" width="64" height="9" rx="4.5" fill="#1f252e" opacity=".78"/>
+
+    <path d="M118 94v20" stroke="#cfd9ec" stroke-width="2.4" stroke-dasharray="3 4"/>
+
+    <circle cx="118" cy="124" r="10" fill="#1bb4bf"/>
+    <path d="M113 124l3.5 3.5 6.5-7" fill="none" stroke="#fff" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"/>
+    <rect x="136" y="119" width="52" height="9" rx="4.5" fill="#1f252e" opacity=".78"/>
+
+    <path d="M118 136v20" stroke="#cfd9ec" stroke-width="2.4" stroke-dasharray="3 4"/>
+
+    <circle cx="118" cy="166" r="10" fill="#efba25"/>
+    <circle cx="118" cy="166" r="3.6" fill="#fff"/>
+    <rect x="136" y="161" width="58" height="9" rx="4.5" fill="#1f252e" opacity=".5"/>
+  </g>
+
+  <!-- Loupe -->
+  <g filter="url(#sh)">
+    <path d="M238 182l30 30" stroke="#1f2a5c" stroke-width="13" stroke-linecap="round"/>
+    <circle cx="214" cy="158" r="38" fill="url(#lens)" stroke="#4057aa" stroke-width="9"/>
+    <path d="M196 142a22 22 0 0 1 14-9" fill="none" stroke="#fff" stroke-width="5" stroke-linecap="round"/>
+  </g>
+
+  <!-- Pastille « en cours » -->
+  <g transform="translate(36 150)" filter="url(#sh)">
+    <rect width="78" height="30" rx="15" fill="#fff"/>
+    <circle cx="16" cy="15" r="5" fill="#efba25"/>
+    <text x="27" y="19.5" font-family="Outfit, 'Segoe UI', Arial, sans-serif" font-size="12" font-weight="600" fill="#1f252e">En cours</text>
+  </g>
+</svg>

@@ -279,7 +279,7 @@ def test_classification_runs_once_per_question(
 # --------------------- Réponse locale immédiate -----------------------
 
 
-def test_quota_exhaustion_skips_gemini(
+def test_quota_exhaustion_skips_generation(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """
@@ -290,7 +290,7 @@ def test_quota_exhaustion_skips_gemini(
         generation_service.NarsaGenerationService
     )
     service.model_name = "modele-a"
-    service.gemini_models = ["modele-a", "modele-b"]
+    service.model_chain = ["modele-a", "modele-b"]
     service.client = object()
     service._model_blocked_until = {
         "modele-a": time.time() + 600,
@@ -306,7 +306,7 @@ def test_available_model_is_reported() -> None:
         generation_service.NarsaGenerationService
     )
     service.model_name = "modele-a"
-    service.gemini_models = ["modele-a", "modele-b"]
+    service.model_chain = ["modele-a", "modele-b"]
     service.client = object()
     service._model_blocked_until = {
         "modele-a": time.time() + 600,

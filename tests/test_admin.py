@@ -42,6 +42,7 @@ def create_complaint() -> str:
                 "Je conteste une contravention reçue "
                 "alors que mon véhicule était vendu."
             ),
+            "consent": True,
         },
     )
 
@@ -135,7 +136,7 @@ def test_dashboard_returns_expected_sections() -> None:
     assert {
         item["label"] for item in data["answer_types"]
     } == {
-        "Réponses générées (Gemini)",
+        "Réponses générées (Groq)",
         "Réponses extractives (RAG)",
         "Clarifications",
         "Sans contexte",

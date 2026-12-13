@@ -8,9 +8,8 @@ from time import perf_counter
 from typing import Any
 
 from dotenv import load_dotenv
-from google import genai
-from google.genai import errors, types
 
+from backend.app.ai.groq_client import GroqClient
 from backend.app.ai.language import (
     response_instruction,
     untranslated_notice,
@@ -26,7 +25,9 @@ from backend.app.rag.rag_service import (
 load_dotenv()
 
 
-DEFAULT_GEMINI_MODEL = "gemini-3.5-flash"
+DEFAULT_MODEL = "openai/gpt-oss-120b"
+# Réponse de 3 à 7 points, plus le court raisonnement de gpt-oss.
+MAX_ANSWER_TOKENS = 1024
 DEFAULT_MAX_CONTEXTS = 2
 DEFAULT_TOP_K = 3
 
@@ -38,17 +39,14 @@ DEFAULT_MAX_RETRIES = 1
 DEFAULT_RETRY_BASE_DELAY = 1.0
 DEFAULT_RETRY_MAX_DELAY = 1.0
 
-# Durée pendant laquelle un modèle dont le quota est épuisé
-# n'est plus sollicité : cela évite de perdre une seconde par
-# question sur un appel voué à l'échec.
-DEFAULT_QUOTA_COOLDOWN_SECONDS = 900.0
+# Durée pendant laquelle un modèle dont la limite est atteinte
+# n'est plus sollicité, si Groq n'annonce pas de délai : cela
+# évite de perdre du temps sur un appel voué à l'échec.
+DEFAULT_QUOTA_COOLDOWN_SECONDS = 60.0
 
-# Modèles essayés successivement lorsque le quota du modèle
-# principal est atteint.
-DEFAULT_FALLBACK_MODELS = (
-    "gemini-3.5-flash-lite",
-    "gemini-2.5-flash",
-)
+# Modèles essayés successivement lorsque la limite du modèle
+# principal est atteinte.
+DEFAULT_FALLBACK_MODELS = ("openai/gpt-oss-20b",)
 
 RETRYABLE_STATUS_CODES = {
     429,
@@ -60,7 +58,7 @@ RETRYABLE_STATUS_CODES = {
 
 
 class IncompleteGenerationError(RuntimeError):
-    """Gemini a retourné une réponse vide ou tronquée."""
+    """Le modèle a retourné une réponse vide ou tronquée."""
 
 
 class _QuotaExceeded(RuntimeError):
@@ -79,7 +77,7 @@ class NarsaGenerationService:
     1. classification ;
     2. recherche documentaire ;
     3. construction du contexte ;
-    4. génération Gemini ;
+    4. génération (Groq) ;
     5. nouvelle tentative en cas d'erreur temporaire ;
     6. retour de la réponse et des sources.
     """
@@ -100,27 +98,27 @@ class NarsaGenerationService:
         ),
     ) -> None:
         self.api_key = (
-            settings.gemini_api_key
-            or os.getenv("GEMINI_API_KEY")
+            settings.groq_api_key
+            or os.getenv("GROQ_API_KEY")
             or ""
         )
 
         self.model_name = (
             model_name
-            or settings.gemini_model
-            or DEFAULT_GEMINI_MODEL
+            or settings.groq_model
+            or DEFAULT_MODEL
         )
 
         # Chaîne de modèles : principal puis replis, sans doublon.
         fallbacks = (
-            list(settings.gemini_fallback_models)
+            list(settings.groq_fallback_models)
             or list(DEFAULT_FALLBACK_MODELS)
         )
-        self.gemini_models = list(
+        self.model_chain = list(
             dict.fromkeys([self.model_name, *fallbacks])
         )
         self.quota_cooldown_seconds = (
-            settings.gemini_quota_cooldown_seconds
+            settings.quota_cooldown_seconds
         )
         self._model_blocked_until: dict[str, float] = {}
 
@@ -172,18 +170,18 @@ class NarsaGenerationService:
         # les réponses sont alors construites uniquement à
         # partir des extraits documentaires (mode extractif).
         self.client = (
-            genai.Client(api_key=self.api_key)
+            GroqClient(api_key=self.api_key)
             if self.api_key
             else None
         )
 
         if self.client is None:
             print(
-                "GEMINI_API_KEY absente : assistant démarré "
+                "GROQ_API_KEY absente : assistant démarré "
                 "en mode documentaire (sans génération)."
             )
         else:
-            print("Service de génération Gemini chargé.")
+            print("Service de génération Groq chargé.")
             print(f"Modèle utilisé : {self.model_name}")
             print(
                 "Nombre maximal de nouvelles tentatives : "
@@ -192,7 +190,7 @@ class NarsaGenerationService:
 
     @property
     def generation_enabled(self) -> bool:
-        """Indique si la génération Gemini est disponible."""
+        """Indique si la génération est configurée."""
         return self.client is not None
 
     def answer(
@@ -317,16 +315,16 @@ class NarsaGenerationService:
                 }
 
         if not self.generation_available:
-            # Mode documentaire : pas de clé Gemini, ou tous les
-            # modèles sont au repos après un dépassement de quota.
+            # Mode documentaire : pas de clé Groq, ou tous les
+            # modèles sont au repos après un dépassement de limite.
             # On répond immédiatement à partir des documents au
             # lieu de perdre une seconde sur un appel voué à
             # l'échec.
             reason = (
-                "generation_disabled: GEMINI_API_KEY absente"
+                "generation_disabled: GROQ_API_KEY absente"
                 if getattr(self, "client", None) is None
                 else (
-                    "generation_paused: quota Gemini épuisé, "
+                    "generation_paused: limite Groq atteinte, "
                     "réponse construite à partir des documents"
                 )
             )
@@ -410,7 +408,7 @@ class NarsaGenerationService:
         )
 
         print(
-            "Raison de fin Gemini :",
+            "Raison de fin :",
             finish_reason,
         )
 
@@ -425,7 +423,7 @@ class NarsaGenerationService:
             return {
                 **rag_result,
                 "answer": (
-                    "Gemini n’a retourné aucune "
+                    "Le modèle n’a retourné aucune "
                     "réponse exploitable."
                 ),
                 "generated": False,
@@ -467,7 +465,7 @@ class NarsaGenerationService:
         fin de sa période de repos.
         """
         models = list(
-            getattr(self, "gemini_models", None)
+            getattr(self, "model_chain", None)
             or [self.model_name]
         )
         blocked = getattr(self, "_model_blocked_until", {})
@@ -483,7 +481,7 @@ class NarsaGenerationService:
 
     @property
     def generation_available(self) -> bool:
-        """Indique si au moins un modèle Gemini est utilisable."""
+        """Indique si au moins un modèle est utilisable."""
         if getattr(self, "client", None) is None:
             return False
 
@@ -498,7 +496,9 @@ class NarsaGenerationService:
         if not hasattr(self, "_model_blocked_until"):
             self._model_blocked_until = {}
 
-        cooldown = getattr(
+        # Groq annonce la fin de la limite (souvent quelques
+        # secondes pour les tokens par minute).
+        cooldown = getattr(error, "retry_after", None) or getattr(
             self,
             "quota_cooldown_seconds",
             DEFAULT_QUOTA_COOLDOWN_SECONDS,
@@ -531,8 +531,8 @@ class NarsaGenerationService:
         prompt: str,
     ) -> tuple[Any, int]:
         """
-        Appelle Gemini en basculant sur un modèle de repli quand
-        le quota du modèle courant est épuisé, et en réessayant
+        Appelle le modèle en basculant sur un modèle de repli quand
+        la limite du modèle courant est atteinte, et en réessayant
         une fois sur erreur temporaire.
         """
         models = self._candidate_models() or [self.model_name]
@@ -589,33 +589,29 @@ class NarsaGenerationService:
         ):
             try:
                 print(
-                    f"Appel Gemini ({model}) "
+                    f"Appel Groq ({model}) "
                     f"{attempt}/{total_attempts}..."
                 )
 
-                response = (
-                    self.client.models.generate_content(
-                        model=model,
-                        contents=(
-                            prompt
-                            if attempt == 1
-                            else (
-                                f"{prompt}\n\n"
-                                "La réponse précédente était incomplète. "
-                                "Réponds immédiatement en 3 à 7 phrases "
-                                "ou étapes complètes, sans introduction."
-                            )
-                        ),
-                        config=types.GenerateContentConfig(
-                            temperature=0.3,
-                            max_output_tokens=600,
-                            thinking_config=(
-                                types.ThinkingConfig(
-                                    thinking_level="low",
+                response = self.client.chat(
+                    model=model,
+                    messages=[
+                        {
+                            "role": "user",
+                            "content": (
+                                prompt
+                                if attempt == 1
+                                else (
+                                    f"{prompt}\n\n"
+                                    "La réponse précédente était incomplète. "
+                                    "Réponds immédiatement en 3 à 7 phrases "
+                                    "ou étapes complètes, sans introduction."
                                 )
                             ),
-                        ),
-                    )
+                        }
+                    ],
+                    temperature=0.3,
+                    max_tokens=MAX_ANSWER_TOKENS,
                 )
 
                 finish_reason = self._extract_finish_reason(
@@ -630,7 +626,7 @@ class NarsaGenerationService:
                     finish_reason=finish_reason,
                 ):
                     raise IncompleteGenerationError(
-                        "Réponse Gemini incomplète "
+                        "Réponse incomplète "
                         f"({finish_reason or 'raison inconnue'})."
                     )
 
@@ -665,7 +661,7 @@ class NarsaGenerationService:
                 )
 
                 print(
-                    "Erreur Gemini : "
+                    "Erreur Groq : "
                     f"{type(error).__name__}"
                 )
                 print(
@@ -722,7 +718,7 @@ class NarsaGenerationService:
         error: Exception,
     ) -> int | None:
         """
-        Extrait le code HTTP d'une erreur google-genai.
+        Extrait le code HTTP d'une erreur (GroqError.status_code).
         """
         status_code = getattr(
             error,
@@ -781,58 +777,34 @@ class NarsaGenerationService:
             "TIMEOUT",
         )
 
-        if any(
+        return any(
             marker in error_text
             for marker in retryable_markers
-        ):
-            return True
-
-        if isinstance(
-            error,
-            errors.ServerError,
-        ):
-            return True
-
-        return False
+        )
 
     @staticmethod
     def _extract_finish_reason(
         response: Any,
     ) -> str | None:
-        candidates = getattr(
-            response,
-            "candidates",
-            None,
-        )
+        finish_reason = (response or {}).get("finish_reason")
 
-        if not candidates:
+        if not finish_reason:
             return None
 
-        finish_reason = getattr(
-            candidates[0],
-            "finish_reason",
-            None,
-        )
+        # « length » : réponse coupée faute de tokens, que le
+        # contrôle de complétude reconnaît sous ce nom.
+        if finish_reason == "length":
+            return "MAX_TOKENS"
 
-        if finish_reason is None:
-            return None
-
-        return str(finish_reason)
+        return str(finish_reason).upper()
 
     @staticmethod
     def _extract_response_text(
         response: Any,
     ) -> str:
-        response_text = getattr(
-            response,
-            "text",
-            None,
-        )
+        message = (response or {}).get("message") or {}
 
-        if not response_text:
-            return ""
-
-        return response_text.strip()
+        return (message.get("content") or "").strip()
 
     @staticmethod
     def _elapsed_ms(
@@ -1663,6 +1635,20 @@ class NarsaGenerationService:
             return False
 
         if not last_line.endswith((".", "!", "?", ";")):
+            # Le modèle termine souvent une liste sans point : un dernier
+            # élément de liste suffit quand le modèle a fini (STOP).
+            last_is_list_item = re.match(
+                r"\s*(?:[-*]|\d+[.)])\s",
+                answer.rstrip().splitlines()[-1],
+            )
+
+            if (
+                last_is_list_item
+                and finish_reason
+                and "STOP" in finish_reason.upper()
+            ):
+                return True
+
             return (
                 "http://" in last_line
                 or "https://" in last_line
@@ -1675,7 +1661,7 @@ class NarsaGenerationService:
         contexts: list[dict[str, Any]],
     ) -> str:
         """
-        Formate les chunks transmis à Gemini.
+        Formate les chunks transmis au modèle.
         """
         formatted_contexts: list[str] = []
 
@@ -1901,7 +1887,7 @@ class NarsaGenerationService:
         language: str = "fr",
     ) -> str:
         """
-        Construit le prompt RAG envoyé à Gemini.
+        Construit le prompt RAG envoyé au modèle.
         """
         language_rule = response_instruction(language)
 
@@ -2065,11 +2051,11 @@ if __name__ == "__main__":
             f"CONFIANCE : {result['confidence']}"
         )
         print(
-            "GÉNÉRÉ PAR GEMINI : "
+            "GÉNÉRÉ PAR LE MODÈLE : "
             f"{result['generated']}"
         )
         print(
-            "TENTATIVES GEMINI : "
+            "TENTATIVES DE GÉNÉRATION : "
             f"{result.get('generation_attempts', 0)}"
         )
 

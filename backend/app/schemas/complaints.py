@@ -58,6 +58,19 @@ class ComplaintCreateRequest(BaseModel):
         min_length=10,
         max_length=5000,
     )
+    # Loi 09-08 : accord explicite avant toute collecte.
+    consent: bool = Field(...)
+
+    @field_validator("consent")
+    @classmethod
+    def require_consent(cls, value: bool) -> bool:
+        if not value:
+            raise ValueError(
+                "Votre accord est nécessaire pour traiter vos données "
+                "personnelles et instruire la réclamation."
+            )
+
+        return value
 
     @field_validator("category")
     @classmethod
